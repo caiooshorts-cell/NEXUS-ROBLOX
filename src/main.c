@@ -25,21 +25,12 @@ enum { PAGE_HOME=0, PAGE_LOGIN=1, PAGE_ERROR=2, PAGE_DETAILS=3 };
 enum { PAD_CROSS=0, PAD_CIRCLE=1, PAD_OPTIONS=9,
        PAD_UP=13, PAD_DOWN=14, PAD_LEFT=15, PAD_RIGHT=16 };
 
-static const uint8_t FONT[36][7] = {
- {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},
- {30,17,17,17,17,17,30},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},
- {14,17,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},
- {7,2,2,2,18,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},
- {17,27,21,21,17,17,17},{17,25,25,21,19,19,17},{14,17,17,17,17,17,14},
- {30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},
- {15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},
- {17,17,17,17,17,10,4},{17,17,17,21,21,21,10},{17,17,10,4,10,17,17},
- {17,17,10,4,4,4,4},{31,1,2,4,8,16,31},
- {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},
- {30,1,1,14,1,1,30},{2,6,10,18,31,2,2},{31,16,16,30,1,1,30},
- {14,16,16,30,17,17,14},{31,1,2,4,8,8,8},{14,17,17,14,17,17,14},
- {14,17,17,15,1,1,14}
-};
+static SDL_Texture *font_atlas = NULL;
+#define FONT_ATLAS_COLS 16
+#define FONT_CELL_W 24
+#define FONT_CELL_H 32
+#define FONT_FIRST_CHAR 32
+
 
 static const char *CATEGORY_NAMES[NEXUS_CATALOG_COUNT] = {
     "ACAO", "AVENTURA", "ANIMACAO", "BIOGRAFIA", "COMEDIA",
@@ -111,35 +102,28 @@ static void panel(SDL_Renderer *r, int x, int y, int w, int h, int rad,
 }
 
 static void draw_char(SDL_Renderer *r, char input, int x, int y, int scale) {
-    unsigned char c = (unsigned char)toupper((unsigned char)input);
-    const uint8_t *g = NULL;
-    uint8_t p[7] = {0,0,0,0,0,0,0};
-    if (c >= 'A' && c <= 'Z') g = FONT[c - 'A'];
-    else if (c >= '0' && c <= '9') g = FONT[26 + c - '0'];
-    else {
-        const uint8_t dash[7]={0,0,0,31,0,0,0}, colon[7]={0,4,4,0,4,4,0};
-        const uint8_t dot[7]={0,0,0,0,0,6,6}, slash[7]={1,2,2,4,8,8,16};
-        const uint8_t plus[7]={0,4,4,31,4,4,0}, bar[7]={4,4,4,4,4,4,4};
-        const uint8_t *src = NULL;
-        if(c=='-')src=dash; else if(c==':')src=colon; else if(c=='.')src=dot;
-        else if(c=='/')src=slash; else if(c=='+')src=plus; else if(c=='|')src=bar;
-        if (src) { memcpy(p, src, 7); g = p; }
-    }
-    if (!g) return;
-    for (int row=0; row<7; ++row) for (int col=0; col<5; ++col) {
-        if (g[row] & (1u << (4-col))) {
-            SDL_Rect px={x+col*scale,y+row*scale,scale,scale};
-            SDL_RenderFillRect(r,&px);
-        }
-    }
+    unsigned char ch = (unsigned char)input;
+    SDL_Rect source, target;
+    Uint8 red=255, green=255, blue=255;
+    if (!font_atlas || ch < FONT_FIRST_CHAR || ch > 126) return;
+    source.x = ((int)ch - FONT_FIRST_CHAR) % FONT_ATLAS_COLS * FONT_CELL_W;
+    source.y = ((int)ch - FONT_FIRST_CHAR) / FONT_ATLAS_COLS * FONT_CELL_H;
+    source.w = FONT_CELL_W;
+    source.h = FONT_CELL_H;
+    target.x = x;
+    target.y = y;
+    target.w = 6 * scale;
+    target.h = 9 * scale;
+    SDL_GetRenderDrawColor(r, &red, &green, &blue, NULL);
+    SDL_SetTextureColorMod(font_atlas, red, green, blue);
+    SDL_RenderCopy(r, font_atlas, &source, &target);
 }
-
 static void text(SDL_Renderer *r, const char *s, int x, int y, int scale) {
     int cursor=x;
     if (!s) return;
     for (const char *p=s; *p; ++p) {
-        if (*p==' ') cursor+=4*scale;
-        else { draw_char(r,*p,cursor,y,scale); cursor+=6*scale; }
+        draw_char(r,*p,cursor,y,scale);
+        cursor+=6*scale;
     }
 }
 
@@ -619,6 +603,17 @@ int main(void) {
     }
     g_renderer=renderer;
 
+    {
+        SDL_Surface *font_surface = SDL_CreateRGBSurfaceWithFormatFrom(
+            (void *)font_atlas_rgba, FONT_ATLAS_WIDTH, FONT_ATLAS_HEIGHT, 32,
+            FONT_ATLAS_WIDTH * 4, SDL_PIXELFORMAT_RGBA32);
+        if (font_surface) {
+            font_atlas = SDL_CreateTextureFromSurface(renderer, font_surface);
+            SDL_FreeSurface(font_surface);
+            if (font_atlas) SDL_SetTextureBlendMode(font_atlas, SDL_BLENDMODE_BLEND);
+        }
+    }
+
     for (int i=0;i<NEXUS_CATALOG_COUNT;i++) poster_page_cache[i]=-1;
     stremio_catalog_init(catalogs);
     sync_saved_account();
@@ -640,6 +635,7 @@ int main(void) {
     }
 
     free_all_posters();
+    if (font_atlas) SDL_DestroyTexture(font_atlas);
     if (controller) SDL_JoystickClose(controller);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
