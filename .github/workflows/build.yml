@@ -25,11 +25,24 @@ jobs:
           ref: master
           path: toolchain-source
 
-      - name: Fix OpenOrbis release asset URL in SDK Dockerfile
+      - name: Adapt SDK Dockerfile to LLVM 18 release archive
         run: |
-          grep -n 'releases/download' toolchain-source/Dockerfile
-          sed -i 's|\$OO_TOOLCHAIN_VERSION/\$OO_TOOLCHAIN_VERSION.tar.gz|v0.5.4/toolchain-llvm-18.tar.gz|g' toolchain-source/Dockerfile
-          grep -n 'releases/download' toolchain-source/Dockerfile
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("toolchain-source/Dockerfile")
+          s = p.read_text()
+          old = "tar -xz -C $OO_PS4_TOOLCHAIN bin/data bin/linux include lib scripts LICENSE link.x"
+          new = """tar -xz -C $OO_PS4_TOOLCHAIN && \\
+              if [ ! -f "$OO_PS4_TOOLCHAIN/link.x" ]; then \\
+                root="$(dirname "$(find "$OO_PS4_TOOLCHAIN" -name link.x -print -quit)")"; \\
+                test -n "$root" && test -f "$root/link.x"; \\
+                cp -a "$root"/. "$OO_PS4_TOOLCHAIN"/; \\
+              fi"""
+          if old not in s:
+              raise SystemExit("Expected SDK archive extraction command was not found; refusing to patch an unknown Dockerfile.")
+          p.write_text(s.replace(old, new))
+          PY
+          grep -n -A6 'curl -L' toolchain-source/Dockerfile
 
       - name: Build official OpenOrbis SDK container
         run: docker build --build-arg OO_TOOLCHAIN_VERSION=v0.5.4 -t nexus-openorbis-sdk toolchain-source
