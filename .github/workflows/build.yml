@@ -18,28 +18,26 @@ jobs:
       - name: Generate icon
         run: python3 tools/make_icon.py
 
-      - name: Checkout official OpenOrbis toolchain source
+      - name: Checkout OpenOrbis toolchain source
         uses: actions/checkout@v4
         with:
           repository: OpenOrbis/OpenOrbis-PS4-Toolchain
           ref: master
           path: toolchain-source
 
-      - name: Build official OpenOrbis SDK container
+      - name: Fix OpenOrbis release asset URL in SDK Dockerfile
         run: |
-          docker build \
-            --build-arg OO_TOOLCHAIN_VERSION=v0.5.4 \
-            -t nexus-openorbis-sdk \
-            toolchain-source
+          grep -n 'releases/download' toolchain-source/Dockerfile
+          sed -i 's|\$OO_TOOLCHAIN_VERSION/\$OO_TOOLCHAIN_VERSION.tar.gz|v0.5.4/toolchain-llvm-18.tar.gz|g' toolchain-source/Dockerfile
+          grep -n 'releases/download' toolchain-source/Dockerfile
 
-      - name: Build PS4 PKG inside supported Ubuntu 20.04 SDK container
+      - name: Build official OpenOrbis SDK container
+        run: docker build --build-arg OO_TOOLCHAIN_VERSION=v0.5.4 -t nexus-openorbis-sdk toolchain-source
+
+      - name: Build PS4 PKG inside SDK container
         run: |
           chmod -R a+rwX "$GITHUB_WORKSPACE"
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE:/work" \
-            -w /work \
-            nexus-openorbis-sdk \
-            bash -lc 'make'
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work nexus-openorbis-sdk bash -lc 'make'
 
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4
