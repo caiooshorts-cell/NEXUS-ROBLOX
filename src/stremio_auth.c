@@ -72,7 +72,7 @@ int stremio_network_init(void) {
  * validation. No permissive SSL callback is installed.
  */
 static int http_request(const char *url, int method, const char *post_body,
-                        char *response, size_t response_cap, int *status_code) {
+                        char *response, size_t response_cap, int *status_code, size_t *response_size) {
     int template_id = -1;
     int connection_id = -1;
     int request_id = -1;
@@ -84,6 +84,7 @@ static int http_request(const char *url, int method, const char *post_body,
     if (!g_network_ready || !url || !response || response_cap < 2) return -1;
     response[0] = '\0';
     if (status_code) *status_code = 0;
+    if (response_size) *response_size = 0;
 
     template_id = sceHttpCreateTemplate(g_http_context, HTTP_USER_AGENT,
                                         ORBIS_HTTP_VERSION_1_1, 1);
@@ -129,6 +130,7 @@ static int http_request(const char *url, int method, const char *post_body,
     }
 
     response[total] = '\0';
+    if (response_size) *response_size = total;
     ret = 0;
 
 cleanup:
@@ -256,7 +258,7 @@ int stremio_create_link(char *code, size_t code_cap, char *link, size_t link_cap
     int status = 0, count, result;
     if (!code || !link || code_cap == 0 || link_cap == 0) return 0;
     if (http_request(LINK_CREATE_URL, ORBIS_METHOD_GET, NULL,
-                     response, sizeof(response), &status) != 0 || status != 200) {
+                     response, sizeof(response), &status, NULL) != 0 || status != 200) {
         copy_error(error, error_cap, "Nao foi possivel solicitar codigo de vinculacao");
         return 0;
     }
