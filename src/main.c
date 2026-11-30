@@ -186,7 +186,7 @@ static void load_catalogs(void) {
     snprintf(status_text,sizeof(status_text),"CARREGANDO %s...",CATEGORY_NAMES[active_category]);
     count=stremio_catalog_load_category(catalogs,active_category,
                                         flow_error,sizeof(flow_error));
-    catalog_loaded[active_category]=1;
+    catalog_loaded[active_category]=(count>0);
     if (count>0) {
         snprintf(status_text,sizeof(status_text),"%s: %d TITULOS",
                  CATEGORY_NAMES[active_category],count);
