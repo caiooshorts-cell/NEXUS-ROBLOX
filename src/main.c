@@ -4,6 +4,8 @@
 #include <string.h>
 #include <orbis/libkernel.h>
 #include <SDL2/SDL.h>
+#include "stremio_auth.h"
+#include "qrcodegen.h"
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
@@ -32,6 +34,13 @@ static const char *NAV_LABELS[NAV_COUNT] = {"INICIO","CATALOGO","BUSCA","BIBLIOT
 static const char *CARD_LABELS[CARD_COUNT] = {"FILMES","SERIES","ANIMES","AO VIVO","ADDONS"};
 static const char *CARD_HINTS[CARD_COUNT] = {"EXPLORE FILMES","DESCUBRA SERIES","CATALOGO DE ANIMES","CANAIS E PROGRAMAS","GERENCIE SUAS FONTES"};
 static int nav_selected=0, active_page=0, card_selected=0, show_help=0;
+enum { PAGE_HOME=0, PAGE_QR_LOGIN=1, PAGE_ADDONS=2, PAGE_AUTH_ERROR=3 };
+static int app_page=PAGE_HOME, network_started=0, addon_count=0, qr_size=0;
+static char stremio_code[STREMIO_CODE_MAX], stremio_link[STREMIO_LINK_MAX];
+static char link_token[STREMIO_TOKEN_MAX], session_key[STREMIO_TOKEN_MAX];
+static char user_email[STREMIO_EMAIL_MAX], flow_error[STREMIO_ERROR_MAX];
+static uint8_t qr_temp[qrcodegen_BUFFER_LEN_MAX], qr_data[qrcodegen_BUFFER_LEN_MAX];
+static uint32_t next_link_poll=0, login_started=0;
 static const char *status_text="INTERFACE NATIVA INICIAL - INTEGRACAO STREMIO EM DESENVOLVIMENTO";
 
 static void color(SDL_Renderer *r, uint8_t red, uint8_t green, uint8_t blue) {
@@ -80,7 +89,142 @@ static void nav_item(SDL_Renderer *r,int index,int selected) {
  else color(r,135,155,169);
  text(r,NAV_LABELS[index],x+25,y+25,3);
 }
+
+static void draw_qr(SDL_Renderer *r,int x,int y,int box_size) {
+ if(qr_size<=0)return;
+ int quiet=4, modules=qr_size+quiet*2, scale=box_size/modules;
+ int actual=modules*scale, ox=x+(box_size-actual)/2, oy=y+(box_size-actual)/2;
+ setenv("unused","",0);
+ color(r,250,252,253);
+ SDL_Rect bg={ox,oy,actual,actual}; SDL_RenderFillRect(r,&bg);
+ color(r,8,16,28);
+ for(int yy=0;yy<qr_size;yy++)for(int xx=0;xx<qr_size;xx++){
+  if(qrcodegen_getModule(qr_data,xx,yy)){
+   SDL_Rect mod={ox+(xx+quiet)*scale,oy+(yy+quiet)*scale,scale,scale};
+   SDL_RenderFillRect(r,&mod);
+  }
+ }
+}
+
+static void generate_login_qr(void) {
+ qr_size=0;
+ if(stremio_link[0] && qrcodegen_encodeText(stremio_link,qr_temp,qr_data,
+      qrcodegen_Ecc_MEDIUM,qrcodegen_VERSION_MIN,20,qrcodegen_Mask_AUTO,true))
+  qr_size=qrcodegen_getSize(qr_data);
+}
+
+static void sync_saved_account(void) {
+ if(stremio_load_auth_key(session_key,sizeof(session_key))){
+  app_page=PAGE_ADDONS;
+  snprintf(flow_error,sizeof(flow_error),"SINCRONIZANDO ADD-ONS SALVOS");
+  if(stremio_network_init() && stremio_fetch_addons(session_key,&addon_count,flow_error,sizeof(flow_error))){
+   snprintf(flow_error,sizeof(flow_error),"ADD-ONS CARREGADOS DA CONTA");
+  } else {
+   app_page=PAGE_AUTH_ERROR;
+  }
+ }
+}
+
+static void start_addon_login(void) {
+ app_page=PAGE_QR_LOGIN;
+ qr_size=0;
+ stremio_code[0]=stremio_link[0]=link_token[0]=session_key[0]=user_email[0]='\0';
+ flow_error[0]='\0';
+ if(!stremio_network_init()){
+  snprintf(flow_error,sizeof(flow_error),"FALHA AO INICIAR REDE HTTPS DO PS4");
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ network_started=1;
+ if(!stremio_create_link(stremio_code,sizeof(stremio_code),
+      stremio_link,sizeof(stremio_link),flow_error,sizeof(flow_error))){
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ generate_login_qr();
+ if(qr_size<=0){
+  snprintf(flow_error,sizeof(flow_error),"NAO FOI POSSIVEL GERAR O QR CODE");
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ login_started=SDL_GetTicks();
+ next_link_poll=login_started+3000;
+ snprintf(flow_error,sizeof(flow_error),"AGUARDANDO CONFIRMACAO NO CELULAR");
+}
+
+static void poll_addon_login(void) {
+ int result;
+ if(app_page!=PAGE_QR_LOGIN || !network_started)return;
+ if((uint32_t)(SDL_GetTicks()-login_started)>300000U){
+  snprintf(flow_error,sizeof(flow_error),"CODIGO EXPIRADO - PRESSIONE OPTIONS PARA GERAR OUTRO");
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ result=stremio_poll_link(stremio_code,link_token,sizeof(link_token),flow_error,sizeof(flow_error));
+ if(result==STREMIO_AUTH_PENDING){
+  snprintf(flow_error,sizeof(flow_error),"AGUARDANDO CONFIRMACAO NO CELULAR");
+  return;
+ }
+ if(result==STREMIO_AUTH_FAILED){
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ if(!stremio_login_with_token(link_token,session_key,sizeof(session_key),
+       user_email,sizeof(user_email),flow_error,sizeof(flow_error))){
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ if(!stremio_save_auth_key(session_key)){
+  snprintf(flow_error,sizeof(flow_error),"LOGIN OK, MAS NAO FOI POSSIVEL SALVAR A SESSAO");
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ snprintf(flow_error,sizeof(flow_error),"LOGIN CONFIRMADO - CARREGANDO ADD-ONS");
+ if(!stremio_fetch_addons(session_key,&addon_count,flow_error,sizeof(flow_error))){
+  app_page=PAGE_AUTH_ERROR;
+  return;
+ }
+ snprintf(flow_error,sizeof(flow_error),"SINCRONIZACAO CONCLUIDA");
+ app_page=PAGE_ADDONS;
+}
+
+static void draw_auth_page(SDL_Renderer *r) {
+ color(r,8,14,27); SDL_RenderClear(r);
+ panel(r,170,100,1580,880,28,15,31,47);
+ color(r,55,224,197); text(r,"NEXUS STREMIO",245,165,5);
+ color(r,235,245,250);
+ if(app_page==PAGE_QR_LOGIN){
+  text(r,"VINCULAR CONTA STREMIO",245,250,4);
+  color(r,177,198,209); text(r,"ESCANEIE O QR CODE COM O CELULAR PARA AUTORIZAR ESTE PS4",245,315,2);
+  panel(r,280,390,460,460,22,23,43,58);
+  draw_qr(r,300,410,420);
+  color(r,235,245,250); text(r,"CODIGO DE VINCULACAO",850,430,3);
+  color(r,55,224,197); text(r,stremio_code,850,500,8);
+  color(r,177,198,209); text(r,"OU ABRA NO CELULAR:",850,610,2);
+  text(r,"HTTPS://LINK.STREMIO.COM",850,652,2);
+  text(r,"DIGITE O CODIGO MOSTRADO ACIMA",850,688,2);
+  color(r,235,245,250); text(r,"AGUARDANDO APROVACAO...",850,770,3);
+  color(r,177,198,209); text(r,flow_error,850,820,2);
+ }else if(app_page==PAGE_ADDONS){
+  text(r,"CONTA CONECTADA",245,270,5);
+  color(r,55,224,197); text(r,"ADD-ONS SINCRONIZADOS",245,375,4);
+  color(r,235,245,250); text(r,"FONTES CARREGADAS:",245,475,3);
+  char number[32]; snprintf(number,sizeof(number),"%d",addon_count);
+  color(r,55,224,197); text(r,number,245,555,8);
+  color(r,177,198,209); text(r,"A COLECAO DA SUA CONTA FOI SALVA NO PS4",245,700,2);
+  color(r,177,198,209); text(r,flow_error,245,765,2);
+ }else{
+  text(r,"NAO FOI POSSIVEL CONCLUIR",245,270,4);
+  color(r,255,178,126); text(r,flow_error,245,390,3);
+  color(r,177,198,209); text(r,"PRESSIONE OPTIONS PARA TENTAR NOVAMENTE",245,520,2);
+ }
+ color(r,177,198,209); text(r,"O / CIRCULO: VOLTAR",245,900,2);
+ if(app_page==PAGE_QR_LOGIN) text(r,"O CODIGO EXPIRA APOS ALGUNS MINUTOS",900,900,2);
+}
+
+
 static void draw_screen(SDL_Renderer *r) {
+ if(app_page!=PAGE_HOME){draw_auth_page(r);return;}
  color(r,8,14,27); SDL_RenderClear(r);
  panel(r,0,0,280,SCREEN_H,0,12,22,39);
  panel(r,25,38,230,125,20,18,44,57);
@@ -125,12 +269,18 @@ static void draw_screen(SDL_Renderer *r) {
 static void move_nav(int d){nav_selected=(nav_selected+d+NAV_COUNT)%NAV_COUNT;}
 static void move_card(int d){card_selected=(card_selected+d+CARD_COUNT)%CARD_COUNT;}
 static void activate(void){
+ if(nav_selected==4){start_addon_login();return;}
  active_page=nav_selected;
- status_text=active_page==0?
- "INICIO SELECIONADO - INTEGRACAO STREMIO SERA ADICIONADA NA PROXIMA ETAPA":
- "SECAO SELECIONADA - CATALOGO E ADDONS AINDA NAO ESTAO CONECTADOS";
+ status_text=active_page==0?"INICIO SELECIONADO - NAVEGUE PELO MENU LATERAL":
+ "SECAO SELECIONADA - CONECTE SUA CONTA NA SECAO ADD-ONS";
 }
 static void key_event(SDL_Keycode k){
+ if(app_page!=PAGE_HOME){
+  if(k==SDLK_ESCAPE||k==SDLK_BACKSPACE){app_page=PAGE_HOME;status_text="RETORNOU AO INICIO";}
+  else if(k==SDLK_h){app_page=PAGE_HOME;status_text="RETORNOU AO INICIO";}
+  else if(k==SDLK_r||k==SDLK_RETURN){start_addon_login();}
+  return;
+ }
  switch(k){
   case SDLK_UP:move_nav(-1);break;case SDLK_DOWN:move_nav(1);break;
   case SDLK_LEFT:move_card(-1);break;case SDLK_RIGHT:move_card(1);break;
@@ -140,6 +290,11 @@ static void key_event(SDL_Keycode k){
  }
 }
 static void pad_event(uint8_t b){
+ if(app_page!=PAGE_HOME){
+  if(b==PAD_CIRCLE){app_page=PAGE_HOME;status_text="RETORNOU AO INICIO";}
+  else if(b==PAD_OPTIONS){start_addon_login();}
+  return;
+ }
  switch(b){
   case PAD_UP:move_nav(-1);break;case PAD_DOWN:move_nav(1);break;
   case PAD_LEFT:move_card(-1);break;case PAD_RIGHT:move_card(1);break;
@@ -161,8 +316,10 @@ int main(void){
  window=SDL_CreateWindow("NEXUS STREMIO",SDL_WINDOWPOS_UNDEFINED,SDL_WINDOWPOS_UNDEFINED,SCREEN_W,SCREEN_H,0);
  if(!window){printf("NEXUS STREMIO: janela falhou: %s\n",SDL_GetError());for(;;)sceKernelUsleep(1000000);}
  surface=SDL_GetWindowSurface(window);renderer=SDL_CreateSoftwareRenderer(surface);
+ sync_saved_account();
  if(!renderer){printf("NEXUS STREMIO: renderer falhou: %s\n",SDL_GetError());for(;;)sceKernelUsleep(1000000);}
  for(;;){
+  if(app_page==PAGE_QR_LOGIN && (int32_t)(SDL_GetTicks()-next_link_poll)>=0){next_link_poll=SDL_GetTicks()+3000;poll_addon_login();}
   while(SDL_PollEvent(&event)){
    if(event.type==SDL_KEYDOWN)key_event(event.key.keysym.sym);
    else if(event.type==SDL_JOYBUTTONDOWN)pad_event(event.jbutton.button);

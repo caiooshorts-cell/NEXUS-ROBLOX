@@ -1,10 +1,10 @@
 # NEXUS STREMIO - native PS4 application, packaged with OpenOrbis.
 TITLE       := NEXUS STREMIO
-VERSION     := 0.10
+VERSION     := 0.20
 TITLE_ID    := NXSTM0001
 CONTENT_ID  := IV0000-NXSTM0001_00-NEXUSSTREMIO0001
 
-LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -lScePad -lSceSysmodule -lSDL2
+LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -lScePad -lSceSysmodule -lSceNet -lSceSsl -lSceHttp -lSDL2
 TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
 PROJDIR     := $(shell basename $(CURDIR))
 INTDIR      := $(PROJDIR)/x64/Debug
