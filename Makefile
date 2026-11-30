@@ -1,10 +1,10 @@
-# Build baseado no Makefile oficial do sample hello_world do OpenOrbis.
-TITLE       := NEXUS ROBLOX
-VERSION     := 1.00
-TITLE_ID    := NXRBL0001
-CONTENT_ID  := IV0000-NXRBL0001_00-NEXUSROBLOX00001
+# NEXUS STREMIO - native PS4 application, packaged with OpenOrbis.
+TITLE       := NEXUS STREMIO
+VERSION     := 0.10
+TITLE_ID    := NXSTM0001
+CONTENT_ID  := IV0000-NXSTM0001_00-NEXUSSTREMIO0001
 
-LIBS        := -lc -lkernel -lc++
+LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -lScePad -lSceSysmodule -lSDL2
 TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
 PROJDIR     := $(shell basename $(CURDIR))
 INTDIR      := $(PROJDIR)/x64/Debug
@@ -14,7 +14,7 @@ LD          := ld.lld
 CFILES      := $(wildcard src/*.c)
 OBJS        := $(patsubst src/%.c,$(INTDIR)/%.o,$(CFILES))
 
-CFLAGS      := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include
+CFLAGS      := --target=x86_64-pc-freebsd12-elf -O2 -fPIC -funwind-tables -c -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include
 LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
 .PHONY: all clean check

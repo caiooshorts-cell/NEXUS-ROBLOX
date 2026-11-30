@@ -1,48 +1,57 @@
-# NEXUS ROBLOX — PS4 Homebrew Launcher
+# NEXUS STREMIO — cliente nativo de mídia para PS4
 
-Projeto de launcher homebrew para PS4, compilado com OpenOrbis.
+Projeto independente de homebrew para PS4, compilado com OpenOrbis. O repositório anteriormente usado no projeto NEXUS ROBLOX passa a ser dedicado ao NEXUS STREMIO.
 
-## Objetivo
+O NEXUS STREMIO não é um aplicativo oficial da Stremio/Smart Code e não inclui conteúdo audiovisual. A proposta é criar um cliente nativo de sala de estar que aproveite o protocolo público de add-ons do Stremio e permita ao usuário configurar suas próprias fontes legítimas.
 
-Criar uma interface NEXUS simples para acessar o Roblox no PS4, com navegação pelo DualShock 4 e verificação do ambiente do console.
+## Arquitetura definida
 
-**O Roblox possui aplicativo oficial para PS4 e está disponível no Brasil.** A documentação oficial informa que ele pode ser instalado pela PlayStation Store. O NEXUS não substitui esse cliente: a integração pretendida é localizar/abrir a instalação oficial, quando o firmware e o ambiente homebrew permitirem.
+- Interface: aplicação nativa em C + SDL2, renderizada na saída de vídeo do PS4.
+- Controle: DualShock 4 via eventos de joystick do SDL2.
+- Catálogos e add-ons: integração futura com os endpoints HTTP/JSON do protocolo Stremio (manifest, catalog, meta, stream e subtitles).
+- Reprodução: módulo nativo separado, a ser implementado e validado com os formatos e APIs de mídia disponíveis no PS4.
+- Pacote: OpenOrbis Toolchain + GitHub Actions. O pipeline existente é mantido como ferramenta de compilação do PKG.
 
-Fonte oficial: https://en.help.roblox.com/hc/pt-br/articles/19816103303572-Perguntas-frequentes-do-PlayStation
+## Estado da primeira etapa
 
-## Estado atual
+A primeira tela nativa está no código: menu lateral, cards de categorias, painel principal e navegação por setas, X, O e OPTIONS. Ela é a base visual/interativa; ainda não significa que catálogos, login, sincronização, add-ons ou reprodução estejam prontos.
 
-- O pipeline OpenOrbis/GitHub Actions já gerou um PKG com sucesso na execução #13.
-- O PKG atual é uma base de validação: o ponto de entrada ainda não desenha a interface final na TV nem navega pelo controle.
-- A integração de abertura do cliente oficial ainda não foi implementada nem testada no console.
-- Compatibilidade depende do firmware, do desbloqueio instalado e da forma como o cliente Roblox está instalado.
+## Etapas de desenvolvimento
+
+1. Base nativa: inicialização SDL2, interface 1080p e navegação pelo DualShock 4.
+2. Rede: inicialização de rede e HTTPS no PS4.
+3. Protocolo Stremio: cadastrar URLs de add-ons, ler manifests e buscar catálogos/metadados.
+4. Biblioteca: favoritos, histórico e continuar assistindo, com armazenamento local.
+5. Player: testar reprodução de URLs HTTP/HLS suportadas pelo PS4, seleção de áudio e legendas.
+6. Validação: instalar e testar cada etapa em hardware real; firmware, GoldHEN e bibliotecas disponíveis podem afetar a compatibilidade.
+
+A documentação do protocolo de add-ons: https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md
+
+O Stremio Web atual usa React, stremio-core compilado para WebAssembly e uma abstração própria de vídeo. Por isso, este projeto está sendo desenvolvido como cliente nativo, em vez de simplesmente empacotar um endereço de navegador: https://github.com/Stremio/stremio-web
 
 ## Compilação automática
 
-1. Abra **Actions** no GitHub.
-2. Execute **Build NEXUS ROBLOX PKG** em **Run workflow**, ou envie um commit.
-3. Quando a execução terminar com sucesso, baixe o artefato **NEXUS-ROBLOX-PKG**.
+1. Abra Actions no GitHub.
+2. Execute Build NEXUS STREMIO PKG em Run workflow, ou envie um commit.
+3. Quando terminar com sucesso, baixe o artefato NEXUS-STREMIO-PKG.
 
-## Firmware e instalação
+## Hardware de referência
 
-Consulte **Configurações > Sistema > Informações do sistema** e anote a versão do software do sistema. Não atualize o console para tentar corrigir incompatibilidade. Testes e integração devem ser feitos para a versão real do console.
+- Console de teste informado: PS4 Fat.
+- Firmware informado: 13.52.
 
-## Próximas etapas técnicas
-
-1. Interface de TV via SceVideoOut.
-2. Navegação e seleção via DualShock 4 usando ScePad.
-3. Tela de diagnóstico com firmware e estado do controle.
-4. Identificação do cliente oficial instalado e integração de inicialização compatível.
-5. Compilar e testar cada etapa no console antes de chamar o launcher de funcional.
+A geração de um PKG não comprova, por si só, que o pacote inicia no console ou que o player reproduz streams. Essas etapas exigem teste real no PS4.
 
 ## Compilação local
 
 Requisitos: Linux, Docker e Git.
 
-```bash
-git clone https://github.com/caiooshorts-cell/NEXUS-ROBLOX.git
-cd NEXUS-ROBLOX
-make
-```
+    git clone https://github.com/caiooshorts-cell/NEXUS-ROBLOX.git
+    cd NEXUS-ROBLOX
+    make
 
-Para compilação local sem Docker, instale o OpenOrbis Toolchain e configure `OO_PS4_TOOLCHAIN` conforme a documentação oficial: https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain
+Para compilação local sem Docker, instale o OpenOrbis Toolchain e configure OO_PS4_TOOLCHAIN conforme a documentação: https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain
+
+## Licenças e marcas
+
+NEXUS STREMIO é um projeto independente e não afiliado à Smart Code OOD. Stremio é uma marca de seus respectivos titulares. O código do projeto não distribui filmes, séries, canais, add-ons de terceiros nem DRM.

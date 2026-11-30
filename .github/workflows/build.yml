@@ -1,4 +1,4 @@
-name: Build NEXUS ROBLOX PKG
+name: Build NEXUS STREMIO PKG
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout NEXUS ROBLOX
+      - name: Checkout NEXUS STREMIO
         uses: actions/checkout@v4
 
       - name: Generate icon
@@ -54,7 +54,7 @@ jobs:
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NEXUS-ROBLOX-PKG
+          name: NEXUS-STREMIO-PKG
           path: "*.pkg"
           if-no-files-found: error
           retention-days: 14
