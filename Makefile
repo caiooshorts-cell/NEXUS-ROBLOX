@@ -4,7 +4,7 @@ VERSION     := 0.31
 TITLE_ID    := NXST00001
 CONTENT_ID  := IV0000-NXST00001_00-NEXUSSTREMIO0001
 
-LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -lScePad -lSceSysmodule -lSceNet -lSceSsl -lSceHttp -lSDL2 -lm
+LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -lScePad -lSceSysmodule -lSceNet -lSceSsl -lSceHttp -lSceAvPlayer -lSDL2 -lm
 TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
 PROJDIR     := $(shell basename $(CURDIR))
 INTDIR      := $(PROJDIR)/x64/Debug

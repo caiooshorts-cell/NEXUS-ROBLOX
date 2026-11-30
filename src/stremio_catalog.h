@@ -59,5 +59,7 @@ typedef struct NexusCatalog {
 void stremio_catalog_init(NexusCatalog catalogs[NEXUS_CATALOG_COUNT]);
 int stremio_catalog_load_category(NexusCatalog catalogs[NEXUS_CATALOG_COUNT],
                                   int category, char *error, size_t error_cap);
+int stremio_catalog_resolve_stream(const NexusCatalogItem *item, char *url,
+                                   size_t url_cap, char *error, size_t error_cap);
 
 #endif

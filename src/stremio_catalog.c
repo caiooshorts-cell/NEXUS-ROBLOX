@@ -510,3 +510,160 @@ int stremio_catalog_load_category(NexusCatalog catalogs[NEXUS_CATALOG_COUNT],
     set_error(error, error_cap, "Catalogo atualizado com dados reais do Stremio");
     return total;
 }
+
+
+static int addon_has_resource(const char *json, const jsmntok_t *tokens, int count,
+                              int manifest, const char *wanted) {
+    int resources=object_get(json,tokens,count,manifest,"resources");
+    if (resources<0 || tokens[resources].type!=JSMN_ARRAY) return 0;
+    for (int i=resources+1;i<count && tokens[i].start<tokens[resources].end;
+         i=token_next(tokens,count,i)) {
+        if (tokens[i].type==JSMN_STRING && token_equals(json,&tokens[i],wanted))
+            return 1;
+        if (tokens[i].type==JSMN_OBJECT) {
+            char name[48]="";
+            if (string_field(json,tokens,count,i,"name",name,sizeof(name)) &&
+                strcmp(name,wanted)==0) return 1;
+            if (string_field(json,tokens,count,i,"id",name,sizeof(name)) &&
+                strcmp(name,wanted)==0) return 1;
+        }
+    }
+    return 0;
+}
+
+static int addon_supports_type(const char *json, const jsmntok_t *tokens, int count,
+                               int manifest, const char *type) {
+    int types=object_get(json,tokens,count,manifest,"types");
+    if (types<0) return 1;
+    if (tokens[types].type!=JSMN_ARRAY) return 0;
+    for (int i=types+1;i<count && tokens[i].start<tokens[types].end;
+         i=token_next(tokens,count,i)) {
+        if (tokens[i].type==JSMN_STRING && token_equals(json,&tokens[i],type))
+            return 1;
+    }
+    return 0;
+}
+
+static int make_stream_url(const char *transport, const char *type,
+                           const char *id, char *out, size_t cap) {
+    const char *manifest,*query;
+    size_t base_len;
+    int n;
+    if (!transport || !type || !id || !out || cap==0) return 0;
+    manifest=strstr(transport,"/manifest.json");
+    if (!manifest) return 0;
+    base_len=(size_t)(manifest-transport);
+    query=strchr(manifest,'?');
+    if (query)
+        n=snprintf(out,cap,"%.*s/stream/%s/%s.json%s",
+                   (int)base_len,transport,type,id,query);
+    else
+        n=snprintf(out,cap,"%.*s/stream/%s/%s.json",
+                   (int)base_len,transport,type,id);
+    return n>0 && (size_t)n<cap;
+}
+
+int stremio_catalog_resolve_stream(const NexusCatalogItem *item, char *url,
+                                   size_t url_cap, char *error, size_t error_cap) {
+    char *collection=NULL;
+    jsmntok_t *tokens=NULL;
+    int count,result,addons,requests=0;
+
+    if (url && url_cap) url[0]='\0';
+    if (!item || !item->id[0] || !item->type[0] || !url || url_cap<16) {
+        set_error(error,error_cap,"Titulo invalido para buscar stream");
+        return 0;
+    }
+    if (!stremio_network_init()) {
+        set_error(error,error_cap,"Sem conexao para consultar os add-ons");
+        return 0;
+    }
+    if (!read_addon_collection(&collection)) {
+        set_error(error,error_cap,"Nao foi possivel ler os add-ons da conta");
+        return 0;
+    }
+    tokens=(jsmntok_t *)malloc(sizeof(jsmntok_t)*16000);
+    if (!tokens) {
+        free(collection);
+        set_error(error,error_cap,"Memoria insuficiente ao buscar stream");
+        return 0;
+    }
+    count=parse_json(collection,tokens,16000);
+    if (count<1) {
+        free(tokens); free(collection);
+        set_error(error,error_cap,"Lista de add-ons invalida");
+        return 0;
+    }
+    result=root_result(collection,tokens,count);
+    addons=object_get(collection,tokens,count,result,"addons");
+    if (addons<0 || tokens[addons].type!=JSMN_ARRAY) {
+        free(tokens); free(collection);
+        set_error(error,error_cap,"A conta nao possui uma lista de add-ons valida");
+        return 0;
+    }
+
+    for (int i=addons+1;i<count && tokens[i].start<tokens[addons].end && requests<48;
+         i=token_next(tokens,count,i)) {
+        if (tokens[i].type==JSMN_OBJECT) {
+            int manifest=object_get(collection,tokens,count,i,"manifest");
+            char transport[768]="";
+            if (manifest>=0 &&
+                addon_has_resource(collection,tokens,count,manifest,"stream") &&
+                addon_supports_type(collection,tokens,count,manifest,item->type) &&
+                string_field(collection,tokens,count,i,"transportUrl",
+                             transport,sizeof(transport))) {
+                char route[1200];
+                if (make_stream_url(transport,item->type,item->id,route,sizeof(route))) {
+                    char *response=(char *)malloc(CATALOG_RESPONSE_CAP);
+                    if (response) {
+                        size_t response_size=0;
+                        int status=0;
+                        requests++;
+                        if (stremio_http_get(route,response,CATALOG_RESPONSE_CAP,
+                                             &response_size,&status) && response_size>0) {
+                            jsmntok_t *stream_tokens=(jsmntok_t *)malloc(sizeof(jsmntok_t)*12000);
+                            if (stream_tokens) {
+                                int stream_count=parse_json(response,stream_tokens,12000);
+                                if (stream_count>0) {
+                                    int stream_root=root_result(response,stream_tokens,stream_count);
+                                    int streams=object_get(response,stream_tokens,stream_count,0,"streams");
+                                    if (streams<0)
+                                        streams=object_get(response,stream_tokens,stream_count,
+                                                           stream_root,"streams");
+                                    if (streams>=0 && stream_tokens[streams].type==JSMN_ARRAY) {
+                                        for (int j=streams+1;j<stream_count &&
+                                             stream_tokens[j].start<stream_tokens[streams].end;
+                                             j=token_next(stream_tokens,stream_count,j)) {
+                                            char candidate[1536]="";
+                                            if (stream_tokens[j].type==JSMN_OBJECT &&
+                                                string_field(response,stream_tokens,stream_count,j,
+                                                             "url",candidate,sizeof(candidate)) &&
+                                                (strncmp(candidate,"https://",8)==0 ||
+                                                 strncmp(candidate,"http://",7)==0)) {
+                                                snprintf(url,url_cap,"%s",candidate);
+                                                free(stream_tokens);
+                                                free(response);
+                                                free(tokens);
+                                                free(collection);
+                                                set_error(error,error_cap,"Fonte direta encontrada");
+                                                return 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                free(stream_tokens);
+                            }
+                        }
+                        free(response);
+                    }
+                }
+            }
+        }
+    }
+    free(tokens);
+    free(collection);
+    set_error(error,error_cap,requests ?
+              "Os add-ons nao retornaram uma URL direta de stream compativel" :
+              "Nenhum add-on declara o recurso stream para este titulo");
+    return 0;
+}
