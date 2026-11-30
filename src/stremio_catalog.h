@@ -43,6 +43,7 @@ typedef struct NexusCatalogItem {
     char type[24];
     char name[128];
     char poster[512];
+    char background[512];
     char release_info[24];
     char rating[16];
     char genres[128];

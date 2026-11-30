@@ -193,6 +193,7 @@ static int parse_metas(const char *json, NexusCatalog *catalog,
                 snprintf(item.type, sizeof(item.type), "%s", default_type);
             string_field(json, tokens, count, i, "name", item.name, sizeof(item.name));
             string_field(json, tokens, count, i, "poster", item.poster, sizeof(item.poster));
+            string_field(json, tokens, count, i, "background", item.background, sizeof(item.background));
             string_field(json, tokens, count, i, "releaseInfo",
                          item.release_info, sizeof(item.release_info));
             string_field(json, tokens, count, i, "imdbRating", item.rating, sizeof(item.rating));

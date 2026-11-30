@@ -15,12 +15,13 @@
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
-#define VISIBLE_POSTERS 7
-#define POSTER_W 224
-#define POSTER_H 332
-#define POSTER_GAP 22
-#define FIRST_POSTER_X 82
-#define FIRST_POSTER_Y 330
+#define HOME_ROWS_VISIBLE 3
+#define HOME_CARDS_VISIBLE 5
+#define HOME_CARD_W 300
+#define HOME_CARD_H 168
+#define HOME_CARD_GAP 22
+#define HOME_FIRST_X 80
+#define HOME_FIRST_Y 290
 
 enum { PAGE_HOME=0, PAGE_LOGIN=1, PAGE_ERROR=2, PAGE_DETAILS=3 };
 enum { PAD_CROSS=0, PAD_CIRCLE=1, PAD_OPTIONS=9,
@@ -44,10 +45,40 @@ static const char *CATEGORY_NAMES[NEXUS_CATALOG_COUNT] = {
 
 static NexusCatalog catalogs[NEXUS_CATALOG_COUNT];
 static SDL_Texture *poster_textures[NEXUS_CATALOG_COUNT][NEXUS_CATALOG_ITEMS];
-static int poster_page_cache[NEXUS_CATALOG_COUNT];
 static int catalog_loaded[NEXUS_CATALOG_COUNT];
+static const int SHELF_ORDER[NEXUS_CATALOG_COUNT] = {
+    NEXUS_CAT_TOP_MOVIES, NEXUS_CAT_POPULAR_MOVIES,
+    NEXUS_CAT_TOP_SERIES, NEXUS_CAT_POPULAR_SERIES,
+    NEXUS_CAT_RELEASES, NEXUS_CAT_ACTION, NEXUS_CAT_ADVENTURE,
+    NEXUS_CAT_ANIMATION, NEXUS_CAT_COMEDY, NEXUS_CAT_CRIME,
+    NEXUS_CAT_DOCUMENTARY, NEXUS_CAT_DRAMA, NEXUS_CAT_FAMILY,
+    NEXUS_CAT_FANTASY, NEXUS_CAT_HISTORY, NEXUS_CAT_HORROR,
+    NEXUS_CAT_MYSTERY, NEXUS_CAT_ROMANCE, NEXUS_CAT_SCI_FI,
+    NEXUS_CAT_SPORT, NEXUS_CAT_THRILLER, NEXUS_CAT_WAR,
+    NEXUS_CAT_WESTERN, NEXUS_CAT_REALITY_TV, NEXUS_CAT_TALK_SHOW,
+    NEXUS_CAT_GAME_SHOW, NEXUS_CAT_TV, NEXUS_CAT_FOOTBALL
+};
+static int active_row = 0;
 static int active_category = NEXUS_CAT_TOP_MOVIES;
 static int selected_item = 0;
+static uint8_t poster_attempted[NEXUS_CATALOG_COUNT][NEXUS_CATALOG_ITEMS];
+enum { IO_NONE=0, IO_CATALOG=1, IO_POSTER=2 };
+typedef struct NexusIoJob {
+    int task;
+    int category;
+    int item;
+    char url[512];
+} NexusIoJob;
+static SDL_Thread *io_thread = NULL;
+static SDL_atomic_t io_done;
+static int io_task = IO_NONE;
+static int io_category = -1;
+static int io_item = -1;
+static int io_count = 0;
+static int io_poster_ok = 0;
+static NexusCatalog io_catalog_result;
+static NexusPosterPixels io_poster_result;
+static char io_error[STREMIO_ERROR_MAX];
 static int app_page = PAGE_HOME;
 static int network_started = 0;
 static int addon_count = 0;
@@ -105,23 +136,23 @@ static void panel(SDL_Renderer *r, int x, int y, int w, int h, int rad,
 static void draw_char(SDL_Renderer *r, char input, int x, int y, int scale) {
     unsigned char ch = (unsigned char)input;
     SDL_Rect source, target;
-    Uint8 red=255, green=255, blue=255;
     if (!font_atlas || ch < FONT_FIRST_CHAR || ch > 126) return;
     source.x = ((int)ch - FONT_FIRST_CHAR) % FONT_ATLAS_COLS * FONT_CELL_W;
     source.y = ((int)ch - FONT_FIRST_CHAR) / FONT_ATLAS_COLS * FONT_CELL_H;
     source.w = FONT_CELL_W;
     source.h = FONT_CELL_H;
-    target.x = x;
-    target.y = y;
-    target.w = 6 * scale;
-    target.h = 9 * scale;
-    SDL_GetRenderDrawColor(r, &red, &green, &blue, NULL);
-    SDL_SetTextureColorMod(font_atlas, red, green, blue);
+    target.x = x; target.y = y;
+    target.w = 6 * scale; target.h = 9 * scale;
     SDL_RenderCopy(r, font_atlas, &source, &target);
 }
 static void text(SDL_Renderer *r, const char *s, int x, int y, int scale) {
     int cursor=x;
+    Uint8 red=255, green=255, blue=255;
     if (!s) return;
+    if (font_atlas) {
+        SDL_GetRenderDrawColor(r, &red, &green, &blue, NULL);
+        SDL_SetTextureColorMod(font_atlas, red, green, blue);
+    }
     for (const char *p=s; *p; ++p) {
         draw_char(r,*p,cursor,y,scale);
         cursor+=6*scale;
@@ -151,24 +182,115 @@ static void destroy_category_posters(int category) {
             poster_textures[category][i]=NULL;
         }
     }
-    poster_page_cache[category]=-1;
+    memset(poster_attempted[category],0,sizeof(poster_attempted[category]));
 }
 
-static void ensure_posters(int category) {
-    int page_start;
-    NexusCatalog *catalog=&catalogs[category];
-    if (!g_renderer || !catalog_loaded[category] || catalog->count<=0) return;
-    page_start=(selected_item/VISIBLE_POSTERS)*VISIBLE_POSTERS;
-    if (poster_page_cache[category]==page_start) return;
-    destroy_category_posters(category);
-    poster_page_cache[category]=page_start;
-    snprintf(status_text,sizeof(status_text),"CARREGANDO CAPAS DO CATALOGO...");
-    for (int i=page_start; i<catalog->count && i<page_start+VISIBLE_POSTERS; ++i) {
-        if (catalog->items[i].poster[0]) {
-            poster_textures[category][i]=nexus_load_poster(g_renderer,catalog->items[i].poster);
+static int visible_start_row(void) {
+    int start=active_row>0 ? active_row-1 : 0;
+    if (start>NEXUS_CATALOG_COUNT-HOME_ROWS_VISIBLE)
+        start=NEXUS_CATALOG_COUNT-HOME_ROWS_VISIBLE;
+    if (start<0) start=0;
+    return start;
+}
+
+static int io_worker(void *opaque) {
+    NexusIoJob job;
+    memcpy(&job,opaque,sizeof(job));
+    free(opaque);
+    if (job.task==IO_CATALOG) {
+        NexusCatalog *temporary=(NexusCatalog *)calloc(NEXUS_CATALOG_COUNT,sizeof(NexusCatalog));
+        memset(&io_catalog_result,0,sizeof(io_catalog_result));
+        io_count=0;
+        io_error[0]='\\0';
+        if (temporary) {
+            io_count=stremio_catalog_load_category(temporary,job.category,
+                                                    io_error,sizeof(io_error));
+            io_catalog_result=temporary[job.category];
+            free(temporary);
+        } else snprintf(io_error,sizeof(io_error),"MEMORIA INSUFICIENTE PARA O CATALOGO");
+    } else if (job.task==IO_POSTER) {
+        io_poster_ok=nexus_download_poster(job.url,&io_poster_result);
+    }
+    SDL_AtomicSet(&io_done,1);
+    return 0;
+}
+
+static int start_io_task(int task,int category,int item,const char *url) {
+    NexusIoJob *job;
+    if (io_thread) return 0;
+    job=(NexusIoJob *)calloc(1,sizeof(NexusIoJob));
+    if (!job) return 0;
+    job->task=task; job->category=category; job->item=item;
+    if (url) snprintf(job->url,sizeof(job->url),"%s",url);
+    io_task=task; io_category=category; io_item=item;
+    io_count=0; io_poster_ok=0;
+    SDL_AtomicSet(&io_done,0);
+    io_thread=SDL_CreateThread(io_worker,"nexus-io",job);
+    if (!io_thread) {
+        free(job);
+        io_task=IO_NONE;
+        snprintf(status_text,sizeof(status_text),"NAO FOI POSSIVEL INICIAR A TAREFA DE REDE");
+        return 0;
+    }
+    return 1;
+}
+
+static void service_io(void) {
+    if (!io_thread || !SDL_AtomicGet(&io_done)) return;
+    SDL_WaitThread(io_thread,NULL);
+    io_thread=NULL;
+    if (io_task==IO_CATALOG && io_category>=0 && io_category<NEXUS_CATALOG_COUNT) {
+        catalogs[io_category]=io_catalog_result;
+        catalog_loaded[io_category]=1;
+        if (io_count>0)
+            snprintf(status_text,sizeof(status_text),"%s: %d TITULOS",
+                     CATEGORY_NAMES[io_category],io_count);
+        else
+            snprintf(status_text,sizeof(status_text),"%s",
+                     io_error[0] ? io_error : "CATALOGO SEM TITULOS");
+    } else if (io_task==IO_POSTER && io_category>=0 &&
+               io_category<NEXUS_CATALOG_COUNT && io_item>=0 &&
+               io_item<NEXUS_CATALOG_ITEMS) {
+        poster_attempted[io_category][io_item]=1;
+        if (io_poster_ok && g_renderer)
+            poster_textures[io_category][io_item]=
+                nexus_create_poster_texture(g_renderer,&io_poster_result);
+        nexus_free_poster_pixels(&io_poster_result);
+    }
+    io_task=IO_NONE; io_category=-1; io_item=-1;
+}
+
+static void schedule_visible_io(void) {
+    int first=visible_start_row();
+    if (io_thread) return;
+
+    for (int row=first;row<first+HOME_ROWS_VISIBLE;row++) {
+        int category=SHELF_ORDER[row];
+        if (!catalog_loaded[category]) {
+            start_io_task(IO_CATALOG,category,-1,NULL);
+            return;
         }
     }
-    snprintf(status_text,sizeof(status_text),"%d TITULOS DISPONIVEIS",catalog->count);
+    for (int row=first;row<first+HOME_ROWS_VISIBLE;row++) {
+        int category=SHELF_ORDER[row];
+        NexusCatalog *catalog=&catalogs[category];
+        int begin=0;
+        if (category==active_category && selected_item>2) {
+            begin=selected_item-2;
+            if (begin>catalog->count-HOME_CARDS_VISIBLE)
+                begin=catalog->count-HOME_CARDS_VISIBLE;
+            if (begin<0) begin=0;
+        }
+        for (int i=begin;i<catalog->count && i<begin+HOME_CARDS_VISIBLE;i++) {
+            const char *url=catalog->items[i].background[0] ?
+                            catalog->items[i].background : catalog->items[i].poster;
+            if (!poster_attempted[category][i] && !poster_textures[category][i]) {
+                poster_attempted[category][i]=1;
+                if (url[0]) start_io_task(IO_POSTER,category,i,url);
+                return;
+            }
+        }
+    }
 }
 
 static void free_all_posters(void) {
@@ -176,47 +298,26 @@ static void free_all_posters(void) {
 }
 
 static void load_catalogs(void) {
-    int count;
     catalog_loaded[active_category]=0;
     memset(&catalogs[active_category],0,sizeof(catalogs[active_category]));
     snprintf(catalogs[active_category].title,sizeof(catalogs[active_category].title),
              "%s",CATEGORY_NAMES[active_category]);
     destroy_category_posters(active_category);
     selected_item=0;
-    snprintf(status_text,sizeof(status_text),"CARREGANDO %s...",CATEGORY_NAMES[active_category]);
-    count=stremio_catalog_load_category(catalogs,active_category,
-                                        flow_error,sizeof(flow_error));
-    catalog_loaded[active_category]=(count>0);
-    if (count>0) {
-        snprintf(status_text,sizeof(status_text),"%s: %d TITULOS",
-                 CATEGORY_NAMES[active_category],count);
-        ensure_posters(active_category);
-    } else {
-        snprintf(status_text,sizeof(status_text),"%s",
-                 flow_error[0] ? flow_error : "NAO FOI POSSIVEL CARREGAR CATALOGO");
-    }
-}
-
-static void set_category(int category) {
-    if (category<0) category=0;
-    if (category>=NEXUS_CATALOG_COUNT) category=NEXUS_CATALOG_COUNT-1;
-    if (active_category!=category) {
-        active_category=category;
-        selected_item=0;
-        if (!catalog_loaded[active_category]) load_catalogs();
-        else if (catalogs[active_category].count>0) ensure_posters(active_category);
-    }
+    snprintf(status_text,sizeof(status_text),"ATUALIZANDO %s...",CATEGORY_NAMES[active_category]);
 }
 
 static void move_category(int direction) {
-    set_category((active_category+direction+NEXUS_CATALOG_COUNT)%NEXUS_CATALOG_COUNT);
+    active_row=(active_row+direction+NEXUS_CATALOG_COUNT)%NEXUS_CATALOG_COUNT;
+    active_category=SHELF_ORDER[active_row];
+    selected_item=0;
+    snprintf(status_text,sizeof(status_text),"FILEIRA: %s",CATEGORY_NAMES[active_category]);
 }
 
 static void move_item(int direction) {
     int count=catalogs[active_category].count;
     if (count<=0) return;
     selected_item=(selected_item+direction+count)%count;
-    ensure_posters(active_category);
 }
 
 static NexusCatalogItem *current_item(void) {
@@ -225,147 +326,101 @@ static NexusCatalogItem *current_item(void) {
     return &catalogs[active_category].items[selected_item];
 }
 
-static void draw_tabs(SDL_Renderer *r) {
-    int x=80;
-    int first=active_category>3 ? active_category-3 : 0;
-    for (int i=first;i<NEXUS_CATALOG_COUNT;i++) {
-        int width=(int)strlen(CATEGORY_NAMES[i])*12+30;
-        if (x+width>1625) break;
-        if (i==active_category) {
-            panel(r,x-12,142,width,54,14,28,83,86);
-            color(r,54,229,194);
-        } else color(r,148,167,180);
-        text(r,CATEGORY_NAMES[i],x,162,2);
-        x+=width+10;
-    }
-    panel(r,1642,137,205,62,16,22,48,59);
-    color(r,55,224,197); text(r,"LOGIN QR",1676,160,2);
-}
-
-static void draw_poster_card(SDL_Renderer *r, int category, int index, int slot) {
-    int selected=(index==selected_item);
-    int w=selected ? 250 : POSTER_W;
-    int h=selected ? 370 : POSTER_H;
-    int image_h=h-58;
-    int x=FIRST_POSTER_X+slot*(POSTER_W+POSTER_GAP)-(selected ? 13 : 0);
-    int y=FIRST_POSTER_Y-(selected ? 22 : 0);
-    SDL_Rect image_rect={x+3,y+3,w-6,image_h-3};
+static void draw_poster_card(SDL_Renderer *r,int category,int index,
+                               int slot,int row_y,int selected) {
+    int w=selected ? 320 : HOME_CARD_W;
+    int h=selected ? 180 : HOME_CARD_H;
+    int x=HOME_FIRST_X+slot*(HOME_CARD_W+HOME_CARD_GAP)-(selected ? 10 : 0);
+    int y=row_y-(selected ? 7 : 0);
+    SDL_Rect image_rect={x+2,y+2,w-4,h-4};
     SDL_Texture *texture=poster_textures[category][index];
     NexusCatalogItem *item=&catalogs[category].items[index];
-
-    panel(r,x,y,w,h,selected ? 18 : 14,23,36,49);
-    if (texture) {
-        SDL_RenderCopy(r,texture,NULL,&image_rect);
-    } else {
-        static const uint8_t palette[8][3]={
-            {38,72,83},{70,48,82},{82,57,52},{43,77,64},
-            {53,60,94},{81,68,39},{42,79,88},{76,48,69}
-        };
-        int p=index%8;
-        panel(r,x+4,y+4,w-8,image_h-8,12,
-              palette[p][0],palette[p][1],palette[p][2]);
-        color(r,102,159,166);
-        SDL_RenderDrawLine(r,x+28,y+28,x+w-28,y+image_h-28);
-        SDL_RenderDrawLine(r,x+w-28,y+28,x+28,y+image_h-28);
-        color(r,225,239,241);
-        text_limited(r,item->type,x+18,y+image_h-45,2,13);
+    panel(r,x,y,w,h,selected ? 13 : 10,22,31,42);
+    if (texture) SDL_RenderCopy(r,texture,NULL,&image_rect);
+    else {
+        color(r,48,66,82);
+        { SDL_Rect p={x+3,y+3,w-6,h-6}; SDL_RenderFillRect(r,&p); }
+        color(r,130,157,172);
+        text_limited(r,item->type,x+16,y+18,2,14);
     }
-
-    panel(r,x,y+image_h,w,h-image_h,0,11,20,31);
-    color(r,240,247,249);
-    text_limited(r,item->name,x+12,y+image_h+10,selected ? 2 : 2,selected ? 19 : 17);
-    color(r,155,184,193);
-    text_limited(r,item->release_info,x+12,y+image_h+34,1,22);
-
+    panel(r,x,y+h-38,w,38,0,8,13,21);
+    color(r,247,250,252);
+    text_limited(r,item->name,x+12,y+h-27,2,selected ? 27 : 24);
     if (selected) {
         color(r,255,255,255);
-        SDL_Rect border={x-4,y-4,w+8,h+8};
-        SDL_RenderDrawRect(r,&border);
-        SDL_Rect border2={x-3,y-3,w+6,h+6};
-        SDL_RenderDrawRect(r,&border2);
+        { SDL_Rect b={x-4,y-4,w+8,h+8}; SDL_RenderDrawRect(r,&b); }
+        { SDL_Rect b={x-3,y-3,w+6,h+6}; SDL_RenderDrawRect(r,&b); }
     }
 }
 
 static void draw_home(SDL_Renderer *r) {
-    NexusCatalog *catalog=&catalogs[active_category];
     NexusCatalogItem *selected=current_item();
-    int start=(selected_item/VISIBLE_POSTERS)*VISIBLE_POSTERS;
-    color(r,7,13,25); SDL_RenderClear(r);
-    panel(r,0,0,SCREEN_W,116,0,11,20,35);
-    color(r,243,249,251); text(r,"NEXUS",80,47,5);
-    color(r,55,224,197); text(r,"STREMIO",285,58,2);
-    color(r,139,161,174); text(r,"MEDIA CENTER PARA PS4",435,60,2);
-    /* Netflix-inspired home: category tabs removed. */
-    color(r,55,224,197);
-    text(r,CATEGORY_NAMES[active_category],82,145,2);
-    color(r,135,161,175);
-    if (catalog_loaded[active_category]) {
-        char count_text[64];
-        snprintf(count_text,sizeof(count_text),"%d TITULOS",catalog->count);
-        text(r,count_text,82,180,1);
-    } else {
-        text(r,"CONECTE A INTERNET PARA CARREGAR OS CATALOGOS",82,180,1);
-    }
+    int first=visible_start_row();
+    color(r,9,12,17); SDL_RenderClear(r);
+    panel(r,0,0,SCREEN_W,96,0,12,14,19);
+    color(r,238,241,244); text(r,"NEXUS",58,27,5);
+    color(r,229,28,35); text(r,"STREMIO",202,39,2);
+    color(r,218,223,227);
+    text(r,"INICIO",420,40,2); text(r,"FILMES",520,40,2);
+    text(r,"SERIES",620,40,2); text(r,"TV",720,40,2);
+    text(r,"FUTEBOL",780,40,2);
+    panel(r,1645,20,215,54,10,29,33,39);
+    color(r,235,239,242); text(r,"OPTIONS  LOGIN QR",1660,40,1);
+
     if (selected) {
-        color(r,245,249,251);
-        text_limited(r,selected->name,82,210,4,52);
-        color(r,180,199,208);
-        text_limited(r,selected->description,82,265,1,105);
-    }
-    panel(r,82,294,190,48,12,35,180,145);
-    color(r,255,255,255);
-    text(r,"> PLAY",112,309,2);
-
-    if (!catalog_loaded[active_category] || catalog->count==0) {
-        panel(r,82,340,1754,360,22,18,34,48);
-        color(r,57,224,197);
-        text(r,active_category==NEXUS_CAT_TV ?
-             "NENHUM CANAL ENCONTRADO" :
-             active_category==NEXUS_CAT_FOOTBALL ?
-             "NENHUM CATALOGO DE FUTEBOL ENCONTRADO" :
-             "CATALOGO INDISPONIVEL",132,430,4);
-        color(r,186,205,214);
-        if (active_category==NEXUS_CAT_TV || active_category==NEXUS_CAT_FOOTBALL) {
-            text(r,"INSTALE UM ADD-ON COMPATIVEL NA SUA CONTA STREMIO",132,510,2);
-            text(r,"E PRESSIONE R PARA ATUALIZAR OS CATALOGOS",132,552,2);
-        } else {
-            text(r,"VERIFIQUE SUA CONEXAO E PRESSIONE R PARA TENTAR NOVAMENTE",132,510,2);
-        }
+        color(r,247,249,250); text_limited(r,selected->name,80,122,4,58);
+        color(r,185,193,199); text_limited(r,selected->description,82,178,2,130);
+        color(r,221,226,230); text(r,"X  ABRIR / PLAY",82,238,2);
     } else {
-        for (int slot=0;slot<VISIBLE_POSTERS;slot++) {
-            int index=start+slot;
-            if (index>=catalog->count) break;
-            draw_poster_card(r,active_category,index,slot);
-        }
+        color(r,246,248,249); text(r,"DESCUBRA FILMES, SERIES E CANAIS",82,145,3);
+        color(r,179,188,195); text(r,"USE O ANALOGICO PARA PERCORRER AS FILEIRAS",82,195,2);
+    }
 
-        panel(r,82,710,1754,235,22,14,29,43);
-        if (selected) {
-            color(r,55,224,197);
-            text_limited(r,selected->name,120,748,4,48);
-            color(r,235,243,247);
-            text_limited(r,selected->release_info,120,815,2,18);
-            if (selected->rating[0]) {
-                color(r,245,197,100);
-                text(r,"IMDB",370,815,2);
-                color(r,235,243,247);
-                text(r,selected->rating,445,815,2);
-            }
-            color(r,154,181,193);
-            text_limited(r,selected->genres,120,856,2,90);
-            color(r,199,213,220);
-            text_limited(r,selected->description,120,895,1,175);
+    for (int visible=0;visible<HOME_ROWS_VISIBLE;visible++) {
+        int row=first+visible;
+        int category=SHELF_ORDER[row];
+        int label_y=HOME_FIRST_Y+visible*235;
+        int card_y=label_y+30;
+        NexusCatalog *catalog=&catalogs[category];
+        int start=0;
+        if (category==active_category && selected_item>2) {
+            start=selected_item-2;
+            if (start>catalog->count-HOME_CARDS_VISIBLE)
+                start=catalog->count-HOME_CARDS_VISIBLE;
+            if (start<0) start=0;
+        }
+        color(r,category==active_category ? 246 : 180,
+                category==active_category ? 248 : 188,
+                category==active_category ? 250 : 197);
+        text_limited(r,CATEGORY_NAMES[category],HOME_FIRST_X,label_y,2,46);
+
+        if (!catalog_loaded[category]) {
+            color(r,112,124,134); text(r,"CARREGANDO FILEIRA...",HOME_FIRST_X,label_y+82,2);
+            for (int p=0;p<HOME_CARDS_VISIBLE;p++)
+                panel(r,HOME_FIRST_X+p*(HOME_CARD_W+HOME_CARD_GAP),card_y,
+                      HOME_CARD_W,HOME_CARD_H,10,24,29,35);
+        } else if (catalog->count<=0) {
+            color(r,132,143,152);
+            text_limited(r,category==NEXUS_CAT_TV ?
+                         "SEM CANAIS - INSTALE ADD-ONS DE TV" :
+                         category==NEXUS_CAT_FOOTBALL ?
+                         "SEM CATALOGO DE FUTEBOL NOS ADD-ONS" :
+                         "NENHUM TITULO DISPONIVEL NESTA FILEIRA",
+                         HOME_FIRST_X,label_y+82,2,72);
         } else {
-            color(r,55,224,197);
-            text(r,"ESCOLHA UM TITULO",120,785,3);
+            for (int slot=0;slot<HOME_CARDS_VISIBLE;slot++) {
+                int index=start+slot;
+                if (index>=catalog->count) break;
+                draw_poster_card(r,category,index,slot,card_y,
+                                 category==active_category && index==selected_item);
+            }
         }
     }
 
-    panel(r,0,1005,SCREEN_W,75,0,10,18,31);
-    color(r,55,224,197); text(r,"DUALSHOCK 4",82,1033,2);
-    color(r,180,199,208);
-    text(r,"SETAS: NAVEGAR  |  X: DETALHES  |  OPTIONS: LOGIN QR  |  R: ATUALIZAR",270,1033,2);
-    color(r,124,151,164);
-    text_limited(r,status_text,1420,1033,1,62);
+    panel(r,0,1015,SCREEN_W,65,0,10,12,17);
+    color(r,224,228,232);
+    text(r,"ANALOGICO / SETAS: ROLAR  |  X: ABRIR TITULO  |  O: VOLTAR  |  R: ATUALIZAR  |  OPTIONS: LOGIN",80,1037,2);
+    color(r,142,151,159); text_limited(r,status_text,1450,1040,1,70);
 }
 
 static void draw_details(SDL_Renderer *r) {
@@ -393,8 +448,8 @@ static void draw_details(SDL_Renderer *r) {
     panel(r,455,700,330,82,18,35,180,145);
     color(r,255,255,255); text(r,"> PLAY",500,727,4);
     color(r,186,205,214);
-    text(r,"PLAYER DE STREAM AINDA NAO INTEGRADO",455,820,1);
-    color(r,180,199,208); text(r,"O / CIRCULO: VOLTAR AO CATALOGO",90,920,2);
+    text(r,"PLAY: STREAM E DECODIFICADOR AINDA NAO CONECTADOS",455,820,1);
+    color(r,180,199,208); text(r,"X: PLAY  |  O / CIRCULO: VOLTAR AO CATALOGO",90,920,2);
 }
 
 static void draw_qr(SDL_Renderer *r, int x, int y, int box_size) {
@@ -495,7 +550,7 @@ static void sync_saved_account(void) {
             }
         }
     }
-    load_catalogs();
+    snprintf(status_text,sizeof(status_text),"PRONTO - CARREGANDO FILEIRAS EM SEGUNDO PLANO");
 }
 
 static void poll_addon_login(void) {
@@ -530,9 +585,10 @@ static void poll_addon_login(void) {
         app_page=PAGE_ERROR;
         return;
     }
-    load_catalogs();
+    catalog_loaded[active_category]=0;
     app_page=PAGE_HOME;
-    active_category=NEXUS_CAT_TOP_MOVIES;
+    active_row=0;
+    active_category=SHELF_ORDER[active_row];
     selected_item=0;
     snprintf(status_text,sizeof(status_text),"LOGIN OK - CATALOGOS ATUALIZADOS");
 }
@@ -649,11 +705,14 @@ int main(void) {
         }
     }
 
-    for (int i=0;i<NEXUS_CATALOG_COUNT;i++) poster_page_cache[i]=-1;
     stremio_catalog_init(catalogs);
     sync_saved_account();
+    active_row=0;
+    active_category=SHELF_ORDER[active_row];
 
     for (;;) {
+        service_io();
+        if (app_page==PAGE_HOME) schedule_visible_io();
         if (app_page==PAGE_LOGIN &&
             (int32_t)(SDL_GetTicks()-next_link_poll)>=0) {
             next_link_poll=SDL_GetTicks()+3000;
@@ -667,7 +726,7 @@ int main(void) {
         draw_screen(renderer);
         SDL_RenderPresent(renderer);
         SDL_UpdateWindowSurface(window);
-        sceKernelUsleep(16000);
+        sceKernelUsleep(33000);
     }
 
     free_all_posters();
