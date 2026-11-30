@@ -12,37 +12,34 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install host dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y make curl libicu-dev clang lld
-
-      - name: Install libssl1.1 required by PkgTool.Core
-        run: |
-          base="http://security.ubuntu.com/ubuntu/pool/main/o/openssl/"
-          ver="$(curl -s "$base" | grep -oE 'libssl1\.1_1\.1\.1f-[0-9a-z.~+]+_amd64\.deb' | sed -E 's/^libssl1\.1_(.*)_amd64\.deb$/\1/' | sort -V | tail -1)"
-          if [ -n "$ver" ]; then
-            curl -sSL -o libssl1.1.deb "${base}libssl1.1_${ver}_amd64.deb"
-            sudo dpkg -i libssl1.1.deb || sudo apt-get install -f -y
-          fi
-
-      - name: Download OpenOrbis Toolchain v0.5.4 (LLVM 18)
-        run: |
-          curl -fL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -o oo.tar.gz
-          mkdir -p "$HOME/oo"
-          tar -xzf oo.tar.gz -C "$HOME/oo"
-          OO_ROOT="$(dirname "$(find "$HOME/oo" -name link.x -print -quit)")"
-          test -n "$OO_ROOT" && test -f "$OO_ROOT/link.x"
-          echo "OO_PS4_TOOLCHAIN=$OO_ROOT" >> "$GITHUB_ENV"
+      - name: Checkout NEXUS ROBLOX
+        uses: actions/checkout@v4
 
       - name: Generate icon
         run: python3 tools/make_icon.py
 
-      - name: Build PKG
+      - name: Checkout official OpenOrbis toolchain source
+        uses: actions/checkout@v4
+        with:
+          repository: OpenOrbis/OpenOrbis-PS4-Toolchain
+          ref: master
+          path: toolchain-source
+
+      - name: Build official OpenOrbis SDK container
         run: |
-          make CC=clang LD=ld.lld
+          docker build \
+            --build-arg OO_TOOLCHAIN_VERSION=v0.5.4 \
+            -t nexus-openorbis-sdk \
+            toolchain-source
+
+      - name: Build PS4 PKG inside supported Ubuntu 20.04 SDK container
+        run: |
+          chmod -R a+rwX "$GITHUB_WORKSPACE"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            nexus-openorbis-sdk \
+            bash -lc 'make'
 
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4
