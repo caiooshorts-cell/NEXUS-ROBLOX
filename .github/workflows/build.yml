@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -51,10 +51,25 @@ jobs:
           chmod -R a+rwX "$GITHUB_WORKSPACE"
           docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work nexus-openorbis-sdk bash -lc 'make CC=clang-12 LD=ld.lld-12'
 
+      - name: Prepare direct-download PKG
+        run: |
+          set -e
+          PKG="$(find . -maxdepth 1 -type f -name '*.pkg' -print -quit)"
+          test -n "$PKG"
+          mv "$PKG" NEXUS-STREMIO.pkg
+
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4
         with:
           name: NEXUS-STREMIO-PKG
-          path: "*.pkg"
+          path: NEXUS-STREMIO.pkg
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish direct PKG download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: NEXUS STREMIO Build ${{ github.run_number }}
+          files: NEXUS-STREMIO.pkg
+          make_latest: true
