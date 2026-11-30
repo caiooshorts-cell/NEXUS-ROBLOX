@@ -340,6 +340,112 @@ static int fetch_account_catalogs(NexusCatalog *catalog, int sports_only) {
     return added;
 }
 
+static const char *category_genre(int category) {
+    static const char *genres[NEXUS_CATALOG_COUNT] = {
+        "action","adventure","animation","biography","comedy","crime",
+        "documentary","drama","family","fantasy","history","horror",
+        "mystery","romance","sci-fi","sport","thriller","war","western",
+        "reality-tv","talk-show","game-show","","","","","","",""
+    };
+    if (category<0 || category>=NEXUS_CATALOG_COUNT) return "";
+    return genres[category];
+}
+
+static int media_category_match(const NexusCatalogItem *item, int category,
+                                const char *catalog_name, const char *catalog_id) {
+    const char *genre=category_genre(category);
+    int type_ok=1;
+    if (category==NEXUS_CAT_POPULAR_MOVIES || category==NEXUS_CAT_TOP_MOVIES)
+        type_ok=strcmp(item->type,"movie")==0;
+    else if (category==NEXUS_CAT_POPULAR_SERIES || category==NEXUS_CAT_TOP_SERIES ||
+             category==NEXUS_CAT_REALITY_TV || category==NEXUS_CAT_TALK_SHOW ||
+             category==NEXUS_CAT_GAME_SHOW)
+        type_ok=strcmp(item->type,"series")==0;
+    else if (category==NEXUS_CAT_RELEASES)
+        type_ok=strcmp(item->type,"movie")==0 || strcmp(item->type,"series")==0;
+    if (!type_ok) return 0;
+    if (!genre || !genre[0]) return 1;
+    return contains_ci(item->genres,genre) ||
+           contains_ci(catalog_name,genre) ||
+           contains_ci(catalog_id,genre) ||
+           (category==NEXUS_CAT_SCI_FI &&
+            (contains_ci(item->genres,"science fiction") ||
+             contains_ci(catalog_name,"science fiction"))) ||
+           (category==NEXUS_CAT_SPORT &&
+            (contains_ci(item->genres,"sports") ||
+             is_sport_text(item->name) || is_sport_text(item->description)));
+}
+
+/* All movie/series shelves are sourced from the user's installed add-ons.
+   Each manifest catalog is queried using its own transport URL and catalog ID. */
+static int fetch_addon_media_catalogs(NexusCatalog *catalog, int category) {
+    char *json=NULL;
+    jsmntok_t *tokens;
+    int count,result,addons,i,requests=0,added=0;
+    if (!read_addon_collection(&json)) return 0;
+    tokens=(jsmntok_t *)malloc(sizeof(jsmntok_t)*16000);
+    if (!tokens) { free(json); return 0; }
+    count=parse_json(json,tokens,16000);
+    if (count<1) { free(tokens); free(json); return 0; }
+    result=root_result(json,tokens,count);
+    addons=object_get(json,tokens,count,result,"addons");
+    if (addons<0 || tokens[addons].type!=JSMN_ARRAY) {
+        free(tokens); free(json); return 0;
+    }
+    i=addons+1;
+    while (i<count && tokens[i].start<tokens[addons].end &&
+           requests<24 && catalog->count<NEXUS_CATALOG_ITEMS) {
+        if (tokens[i].type==JSMN_OBJECT) {
+            int manifest=object_get(json,tokens,count,i,"manifest");
+            int list=object_get(json,tokens,count,manifest,"catalogs");
+            char transport[768]="";
+            if (manifest>=0 && list>=0 && tokens[list].type==JSMN_ARRAY &&
+                string_field(json,tokens,count,i,"transportUrl",transport,sizeof(transport))) {
+                int j=list+1;
+                while (j<count && tokens[j].start<tokens[list].end &&
+                       requests<24 && catalog->count<NEXUS_CATALOG_ITEMS) {
+                    if (tokens[j].type==JSMN_OBJECT) {
+                        char type[32]="",id[96]="",name[96]="",route[1200];
+                        int media_type=(category==NEXUS_CAT_POPULAR_MOVIES ||
+                                        category==NEXUS_CAT_TOP_MOVIES) ?
+                                       strcmp(type,"movie")==0 : 0;
+                        string_field(json,tokens,count,j,"type",type,sizeof(type));
+                        string_field(json,tokens,count,j,"id",id,sizeof(id));
+                        string_field(json,tokens,count,j,"name",name,sizeof(name));
+                        media_type=(strcmp(type,"movie")==0 || strcmp(type,"series")==0);
+                        if (media_type && id[0] &&
+                            make_catalog_url(transport,type,id,route,sizeof(route))) {
+                            char *response=(char *)malloc(CATALOG_RESPONSE_CAP);
+                            if (response) {
+                                size_t response_size=0;
+                                int status=0;
+                                NexusCatalog parsed;
+                                memset(&parsed,0,sizeof(parsed));
+                                if (stremio_http_get(route,response,CATALOG_RESPONSE_CAP,
+                                                     &response_size,&status) && response_size>0) {
+                                    parse_metas(response,&parsed,type,0,0);
+                                    for (int k=0;k<parsed.count &&
+                                         catalog->count<NEXUS_CATALOG_ITEMS;k++) {
+                                        if (media_category_match(&parsed.items[k],category,name,id) &&
+                                            catalog_add(catalog,&parsed.items[k])) added++;
+                                    }
+                                }
+                                free(response);
+                            }
+                            requests++;
+                        }
+                    }
+                    j=token_next(tokens,count,j);
+                }
+            }
+        }
+        i=token_next(tokens,count,i);
+    }
+    free(tokens);
+    free(json);
+    return added;
+}
+
 void stremio_catalog_init(NexusCatalog catalogs[NEXUS_CATALOG_COUNT]) {
     static const char *names[NEXUS_CATALOG_COUNT] = {
         "ACAO", "AVENTURA", "ANIMACAO", "BIOGRAFIA", "COMEDIA",
@@ -381,89 +487,14 @@ int stremio_catalog_load_category(NexusCatalog catalogs[NEXUS_CATALOG_COUNT],
         return 0;
     }
 
-    switch (category) {
-        case NEXUS_CAT_ACTION:
-            total = fetch_genre_catalog(catalog, "Action", 1, 1); break;
-        case NEXUS_CAT_ADVENTURE:
-            total = fetch_genre_catalog(catalog, "Adventure", 1, 1); break;
-        case NEXUS_CAT_ANIMATION:
-            total = fetch_genre_catalog(catalog, "Animation", 1, 1); break;
-        case NEXUS_CAT_BIOGRAPHY:
-            total = fetch_genre_catalog(catalog, "Biography", 1, 1); break;
-        case NEXUS_CAT_COMEDY:
-            total = fetch_genre_catalog(catalog, "Comedy", 1, 1); break;
-        case NEXUS_CAT_CRIME:
-            total = fetch_genre_catalog(catalog, "Crime", 1, 1); break;
-        case NEXUS_CAT_DOCUMENTARY:
-            total = fetch_genre_catalog(catalog, "Documentary", 1, 1); break;
-        case NEXUS_CAT_DRAMA:
-            total = fetch_genre_catalog(catalog, "Drama", 1, 1); break;
-        case NEXUS_CAT_FAMILY:
-            total = fetch_genre_catalog(catalog, "Family", 1, 1); break;
-        case NEXUS_CAT_FANTASY:
-            total = fetch_genre_catalog(catalog, "Fantasy", 1, 1); break;
-        case NEXUS_CAT_HISTORY:
-            total = fetch_genre_catalog(catalog, "History", 1, 1); break;
-        case NEXUS_CAT_HORROR:
-            total = fetch_genre_catalog(catalog, "Horror", 1, 1); break;
-        case NEXUS_CAT_MYSTERY:
-            total = fetch_genre_catalog(catalog, "Mystery", 1, 1); break;
-        case NEXUS_CAT_ROMANCE:
-            total = fetch_genre_catalog(catalog, "Romance", 1, 1); break;
-        case NEXUS_CAT_SCI_FI:
-            total = fetch_genre_catalog(catalog, "Sci-Fi", 1, 1); break;
-        case NEXUS_CAT_SPORT:
-            total = fetch_genre_catalog(catalog, "Sport", 1, 1); break;
-        case NEXUS_CAT_THRILLER:
-            total = fetch_genre_catalog(catalog, "Thriller", 1, 1); break;
-        case NEXUS_CAT_WAR:
-            total = fetch_genre_catalog(catalog, "War", 1, 1); break;
-        case NEXUS_CAT_WESTERN:
-            total = fetch_genre_catalog(catalog, "Western", 1, 1); break;
-        case NEXUS_CAT_REALITY_TV:
-            total = fetch_genre_catalog(catalog, "Reality-TV", 0, 1); break;
-        case NEXUS_CAT_TALK_SHOW:
-            total = fetch_genre_catalog(catalog, "Talk-Show", 0, 1); break;
-        case NEXUS_CAT_GAME_SHOW:
-            total = fetch_genre_catalog(catalog, "Game-Show", 0, 1); break;
-        case NEXUS_CAT_RELEASES: {
-            time_t now = time(NULL);
-            struct tm *local = localtime(&now);
-            char extra[32];
-            int year = local ? local->tm_year + 1900 : 2026;
-            snprintf(extra, sizeof(extra), "genre=%d", year);
-            fetch_cinemeta(catalog, "movie", "year", extra);
-            fetch_cinemeta(catalog, "series", "year", extra);
-            total = catalog->count;
-            break;
-        }
-        case NEXUS_CAT_POPULAR_MOVIES:
-            fetch_cinemeta(catalog, "movie", "top", NULL);
-            total = catalog->count;
-            break;
-        case NEXUS_CAT_POPULAR_SERIES:
-            fetch_cinemeta(catalog, "series", "top", NULL);
-            total = catalog->count;
-            break;
-        case NEXUS_CAT_TOP_SERIES:
-            fetch_cinemeta(catalog, "series", "imdbRating", NULL);
-            total = catalog->count;
-            break;
-        case NEXUS_CAT_TOP_MOVIES:
-            fetch_cinemeta(catalog, "movie", "imdbRating", NULL);
-            total = catalog->count;
-            break;
-        case NEXUS_CAT_TV:
-            fetch_account_catalogs(catalog, 0);
-            total = catalog->count;
-            break;
-        case NEXUS_CAT_FOOTBALL:
-            fetch_account_catalogs(catalog, 1);
-            total = catalog->count;
-            break;
-        default:
-            set_error(error, error_cap, "Categoria nao reconhecida");
-            return 0;
+    if (category==NEXUS_CAT_TV) {
+        fetch_account_catalogs(catalog,0);
+        total=catalog->count;
+    } else if (category==NEXUS_CAT_FOOTBALL) {
+        fetch_account_catalogs(catalog,1);
+        total=catalog->count;
+    } else {
+        total=fetch_addon_media_catalogs(catalog,category);
     }
 
     if (total == 0) {
