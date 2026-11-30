@@ -1,18 +1,29 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
 #include <orbis/libkernel.h>
 #include <SDL2/SDL.h>
+
 #include "stremio_auth.h"
+#include "stremio_catalog.h"
+#include "poster_image.h"
 #include "qrcodegen.h"
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
-#define NAV_COUNT 6
-#define CARD_COUNT 5
+#define VISIBLE_POSTERS 7
+#define POSTER_W 224
+#define POSTER_H 332
+#define POSTER_GAP 22
+#define FIRST_POSTER_X 82
+#define FIRST_POSTER_Y 330
 
-enum { PAD_CROSS=0, PAD_CIRCLE=1, PAD_OPTIONS=9, PAD_UP=13, PAD_DOWN=14, PAD_LEFT=15, PAD_RIGHT=16 };
+enum { PAGE_HOME=0, PAGE_LOGIN=1, PAGE_ERROR=2, PAGE_DETAILS=3 };
+enum { PAD_CROSS=0, PAD_CIRCLE=1, PAD_OPTIONS=9,
+       PAD_UP=13, PAD_DOWN=14, PAD_LEFT=15, PAD_RIGHT=16 };
 
 static const uint8_t FONT[36][7] = {
  {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},
@@ -30,302 +41,594 @@ static const uint8_t FONT[36][7] = {
  {14,17,17,15,1,1,14}
 };
 
-static const char *NAV_LABELS[NAV_COUNT] = {"INICIO","CATALOGO","BUSCA","BIBLIOTECA","ADDONS","AJUSTES"};
-static const char *CARD_LABELS[CARD_COUNT] = {"FILMES","SERIES","ANIMES","AO VIVO","ADDONS"};
-static const char *CARD_HINTS[CARD_COUNT] = {"EXPLORE FILMES","DESCUBRA SERIES","CATALOGO DE ANIMES","CANAIS E PROGRAMAS","GERENCIE SUAS FONTES"};
-static int nav_selected=0, active_page=0, card_selected=0, show_help=0;
-enum { PAGE_HOME=0, PAGE_QR_LOGIN=1, PAGE_ADDONS=2, PAGE_AUTH_ERROR=3 };
-static int app_page=PAGE_HOME, network_started=0, addon_count=0, qr_size=0;
-static char stremio_code[STREMIO_CODE_MAX], stremio_link[STREMIO_LINK_MAX];
-static char link_token[STREMIO_TOKEN_MAX], session_key[STREMIO_TOKEN_MAX];
-static char user_email[STREMIO_EMAIL_MAX], flow_error[STREMIO_ERROR_MAX];
-static uint8_t qr_temp[qrcodegen_BUFFER_LEN_MAX], qr_data[qrcodegen_BUFFER_LEN_MAX];
-static uint32_t next_link_poll=0, login_started=0;
-static const char *status_text="INTERFACE NATIVA INICIAL - INTEGRACAO STREMIO EM DESENVOLVIMENTO";
+static const char *CATEGORY_NAMES[NEXUS_CATALOG_COUNT] = {
+    "ACAO", "LANCAMENTOS", "COMEDIA", "TV", "FUTEBOL",
+    "MELHORES SERIES", "MELHORES FILMES"
+};
+
+static NexusCatalog catalogs[NEXUS_CATALOG_COUNT];
+static SDL_Texture *poster_textures[NEXUS_CATALOG_COUNT][NEXUS_CATALOG_ITEMS];
+static int poster_page_cache[NEXUS_CATALOG_COUNT] = {-1,-1,-1,-1,-1,-1,-1};
+static int active_category = NEXUS_CAT_TOP_MOVIES;
+static int selected_item = 0;
+static int app_page = PAGE_HOME;
+static int network_started = 0;
+static int catalog_ready = 0;
+static int addon_count = 0;
+static int qr_size = 0;
+static int show_help = 0;
+static SDL_Renderer *g_renderer = NULL;
+
+static char stremio_code[STREMIO_CODE_MAX];
+static char stremio_link[STREMIO_LINK_MAX];
+static char link_token[STREMIO_TOKEN_MAX];
+static char session_key[STREMIO_TOKEN_MAX];
+static char user_email[STREMIO_EMAIL_MAX];
+static char flow_error[STREMIO_ERROR_MAX];
+static char status_text[STREMIO_ERROR_MAX] = "INICIALIZANDO NEXUS STREMIO";
+
+static uint8_t qr_temp[qrcodegen_BUFFER_LEN_MAX];
+static uint8_t qr_data[qrcodegen_BUFFER_LEN_MAX];
+static uint32_t next_link_poll = 0;
+static uint32_t login_started = 0;
 
 static void color(SDL_Renderer *r, uint8_t red, uint8_t green, uint8_t blue) {
- SDL_SetRenderDrawColor(r,red,green,blue,255);
-}
-static void rounded(SDL_Renderer *r,int x,int y,int w,int h,int radius) {
- SDL_Rect a={x+radius,y,w-2*radius,h}, b={x,y+radius,w,h-2*radius};
- SDL_RenderFillRect(r,&a); SDL_RenderFillRect(r,&b);
- for(int yy=0;yy<radius;yy++) for(int xx=0;xx<radius;xx++) {
-  int dx=radius-xx-1,dy=radius-yy-1;
-  if(dx*dx+dy*dy<=radius*radius) {
-   SDL_RenderDrawPoint(r,x+xx,y+yy); SDL_RenderDrawPoint(r,x+w-1-xx,y+yy);
-   SDL_RenderDrawPoint(r,x+xx,y+h-1-yy); SDL_RenderDrawPoint(r,x+w-1-xx,y+h-1-yy);
-  }
- }
-}
-static void panel(SDL_Renderer *r,int x,int y,int w,int h,int rad,int red,int green,int blue) {
- color(r,(uint8_t)red,(uint8_t)green,(uint8_t)blue); rounded(r,x,y,w,h,rad);
-}
-static void draw_char(SDL_Renderer *r,char input,int x,int y,int scale) {
- unsigned char c=(unsigned char)toupper((unsigned char)input);
- const uint8_t *g=NULL; uint8_t p[7]={0,0,0,0,0,0,0};
- if(c>='A'&&c<='Z') g=FONT[c-'A'];
- else if(c>='0'&&c<='9') g=FONT[26+c-'0'];
- else {
-  const uint8_t dash[7]={0,0,0,31,0,0,0}, colon[7]={0,4,4,0,4,4,0};
-  const uint8_t dot[7]={0,0,0,0,0,6,6}, slash[7]={1,2,2,4,8,8,16};
-  const uint8_t plus[7]={0,4,4,31,4,4,0}, bar[7]={4,4,4,4,4,4,4};
-  const uint8_t *src=NULL;
-  if(c=='-')src=dash; else if(c==':')src=colon; else if(c=='.')src=dot;
-  else if(c=='/')src=slash; else if(c=='+')src=plus; else if(c=='|')src=bar;
-  if(src){memcpy(p,src,7);g=p;}
- }
- if(!g)return;
- for(int row=0;row<7;row++)for(int col=0;col<5;col++)if(g[row]&(1u<<(4-col))){
-  SDL_Rect px={x+col*scale,y+row*scale,scale,scale}; SDL_RenderFillRect(r,&px);
- }
-}
-static void text(SDL_Renderer *r,const char *s,int x,int y,int scale) {
- int cursor=x;
- for(const char *p=s;*p;p++){if(*p==' '){cursor+=4*scale;continue;}draw_char(r,*p,cursor,y,scale);cursor+=6*scale;}
-}
-static void nav_item(SDL_Renderer *r,int index,int selected) {
- int x=28,y=225+index*104;
- if(selected){panel(r,x,y,226,70,16,22,61,70);panel(r,x,y+10,5,50,2,38,220,190);color(r,238,250,250);}
- else color(r,135,155,169);
- text(r,NAV_LABELS[index],x+25,y+25,3);
+    SDL_SetRenderDrawColor(r, red, green, blue, 255);
 }
 
-static void draw_qr(SDL_Renderer *r,int x,int y,int box_size) {
- if(qr_size<=0)return;
- int quiet=4, modules=qr_size+quiet*2, scale=box_size/modules;
- int actual=modules*scale, ox=x+(box_size-actual)/2, oy=y+(box_size-actual)/2;
- color(r,250,252,253);
- SDL_Rect bg={ox,oy,actual,actual}; SDL_RenderFillRect(r,&bg);
- color(r,8,16,28);
- for(int yy=0;yy<qr_size;yy++)for(int xx=0;xx<qr_size;xx++){
-  if(qrcodegen_getModule(qr_data,xx,yy)){
-   SDL_Rect mod={ox+(xx+quiet)*scale,oy+(yy+quiet)*scale,scale,scale};
-   SDL_RenderFillRect(r,&mod);
-  }
- }
+static void rounded(SDL_Renderer *r, int x, int y, int w, int h, int radius) {
+    SDL_Rect a = {x + radius, y, w - 2 * radius, h};
+    SDL_Rect b = {x, y + radius, w, h - 2 * radius};
+    int yy, xx;
+    if (w <= 0 || h <= 0) return;
+    if (radius * 2 > w) radius = w / 2;
+    if (radius * 2 > h) radius = h / 2;
+    a.x = x + radius; a.y = y; a.w = w - 2 * radius; a.h = h;
+    b.x = x; b.y = y + radius; b.w = w; b.h = h - 2 * radius;
+    SDL_RenderFillRect(r, &a);
+    SDL_RenderFillRect(r, &b);
+    for (yy = 0; yy < radius; ++yy) {
+        for (xx = 0; xx < radius; ++xx) {
+            int dx = radius - xx - 1, dy = radius - yy - 1;
+            if (dx * dx + dy * dy <= radius * radius) {
+                SDL_RenderDrawPoint(r, x + xx, y + yy);
+                SDL_RenderDrawPoint(r, x + w - 1 - xx, y + yy);
+                SDL_RenderDrawPoint(r, x + xx, y + h - 1 - yy);
+                SDL_RenderDrawPoint(r, x + w - 1 - xx, y + h - 1 - yy);
+            }
+        }
+    }
+}
+
+static void panel(SDL_Renderer *r, int x, int y, int w, int h, int rad,
+                  int red, int green, int blue) {
+    color(r, (uint8_t)red, (uint8_t)green, (uint8_t)blue);
+    rounded(r, x, y, w, h, rad);
+}
+
+static void draw_char(SDL_Renderer *r, char input, int x, int y, int scale) {
+    unsigned char c = (unsigned char)toupper((unsigned char)input);
+    const uint8_t *g = NULL;
+    uint8_t p[7] = {0,0,0,0,0,0,0};
+    if (c >= 'A' && c <= 'Z') g = FONT[c - 'A'];
+    else if (c >= '0' && c <= '9') g = FONT[26 + c - '0'];
+    else {
+        const uint8_t dash[7]={0,0,0,31,0,0,0}, colon[7]={0,4,4,0,4,4,0};
+        const uint8_t dot[7]={0,0,0,0,0,6,6}, slash[7]={1,2,2,4,8,8,16};
+        const uint8_t plus[7]={0,4,4,31,4,4,0}, bar[7]={4,4,4,4,4,4,4};
+        const uint8_t *src = NULL;
+        if(c=='-')src=dash; else if(c==':')src=colon; else if(c=='.')src=dot;
+        else if(c=='/')src=slash; else if(c=='+')src=plus; else if(c=='|')src=bar;
+        if (src) { memcpy(p, src, 7); g = p; }
+    }
+    if (!g) return;
+    for (int row=0; row<7; ++row) for (int col=0; col<5; ++col) {
+        if (g[row] & (1u << (4-col))) {
+            SDL_Rect px={x+col*scale,y+row*scale,scale,scale};
+            SDL_RenderFillRect(r,&px);
+        }
+    }
+}
+
+static void text(SDL_Renderer *r, const char *s, int x, int y, int scale) {
+    int cursor=x;
+    if (!s) return;
+    for (const char *p=s; *p; ++p) {
+        if (*p==' ') cursor+=4*scale;
+        else { draw_char(r,*p,cursor,y,scale); cursor+=6*scale; }
+    }
+}
+
+static void text_limited(SDL_Renderer *r, const char *s, int x, int y,
+                         int scale, int max_chars) {
+    char temp[160];
+    size_t n;
+    if (!s) return;
+    n=strlen(s);
+    if (n>(size_t)max_chars) {
+        size_t keep=(size_t)(max_chars > 3 ? max_chars-3 : max_chars);
+        if (keep>=sizeof(temp)) keep=sizeof(temp)-1;
+        memcpy(temp,s,keep);
+        if (max_chars>3) memcpy(temp+keep,"...",4);
+        else temp[keep]='\0';
+        text(r,temp,x,y,scale);
+    } else text(r,s,x,y,scale);
+}
+
+static void destroy_category_posters(int category) {
+    for (int i=0;i<NEXUS_CATALOG_ITEMS;i++) {
+        if (poster_textures[category][i]) {
+            SDL_DestroyTexture(poster_textures[category][i]);
+            poster_textures[category][i]=NULL;
+        }
+    }
+    poster_page_cache[category]=-1;
+}
+
+static void ensure_posters(int category) {
+    int page_start;
+    NexusCatalog *catalog=&catalogs[category];
+    if (!g_renderer || !catalog_ready || catalog->count<=0) return;
+    page_start=(selected_item/VISIBLE_POSTERS)*VISIBLE_POSTERS;
+    if (poster_page_cache[category]==page_start) return;
+    destroy_category_posters(category);
+    poster_page_cache[category]=page_start;
+    snprintf(status_text,sizeof(status_text),"CARREGANDO CAPAS DO CATALOGO...");
+    for (int i=page_start; i<catalog->count && i<page_start+VISIBLE_POSTERS; ++i) {
+        if (catalog->items[i].poster[0]) {
+            poster_textures[category][i]=nexus_load_poster(g_renderer,catalog->items[i].poster);
+        }
+    }
+    snprintf(status_text,sizeof(status_text),"%d TITULOS DISPONIVEIS",catalog->count);
+}
+
+static void free_all_posters(void) {
+    for (int c=0;c<NEXUS_CATALOG_COUNT;c++) destroy_category_posters(c);
+}
+
+static void load_catalogs(void) {
+    int count;
+    catalog_ready=0;
+    snprintf(status_text,sizeof(status_text),"ATUALIZANDO CATALOGOS E CAPAS...");
+    count=stremio_catalog_load_all(catalogs,flow_error,sizeof(flow_error));
+    if (count>0) {
+        catalog_ready=1;
+        selected_item=0;
+        free_all_posters();
+        snprintf(status_text,sizeof(status_text),"CATALOGOS ATUALIZADOS - %d TITULOS",count);
+    } else {
+        catalog_ready=0;
+        snprintf(status_text,sizeof(status_text),"%s",
+                 flow_error[0] ? flow_error : "NAO FOI POSSIVEL CARREGAR CATALOGOS");
+    }
+}
+
+static void set_category(int category) {
+    if (category<0) category=0;
+    if (category>=NEXUS_CATALOG_COUNT) category=NEXUS_CATALOG_COUNT-1;
+    if (active_category!=category) {
+        active_category=category;
+        selected_item=0;
+        if (catalog_ready) ensure_posters(active_category);
+    }
+}
+
+static void move_category(int direction) {
+    set_category((active_category+direction+NEXUS_CATALOG_COUNT)%NEXUS_CATALOG_COUNT);
+}
+
+static void move_item(int direction) {
+    int count=catalogs[active_category].count;
+    if (count<=0) return;
+    selected_item=(selected_item+direction+count)%count;
+    ensure_posters(active_category);
+}
+
+static NexusCatalogItem *current_item(void) {
+    if (!catalog_ready || catalogs[active_category].count<=0) return NULL;
+    if (selected_item<0 || selected_item>=catalogs[active_category].count) return NULL;
+    return &catalogs[active_category].items[selected_item];
+}
+
+static void draw_tabs(SDL_Renderer *r) {
+    int x=80;
+    for (int i=0;i<NEXUS_CATALOG_COUNT;i++) {
+        int width=(int)strlen(CATEGORY_NAMES[i])*12+30;
+        if (i==active_category) {
+            panel(r,x-12,142,width,54,14,28,83,86);
+            color(r,54,229,194);
+        } else color(r,148,167,180);
+        text(r,CATEGORY_NAMES[i],x,162,2);
+        x+=width+10;
+    }
+    panel(r,1642,137,205,62,16,22,48,59);
+    color(r,55,224,197); text(r,"LOGIN QR",1676,160,2);
+}
+
+static void draw_poster_card(SDL_Renderer *r, int category, int index, int slot) {
+    int x=FIRST_POSTER_X+slot*(POSTER_W+POSTER_GAP);
+    int y=FIRST_POSTER_Y;
+    int image_h=POSTER_H-52;
+    SDL_Rect image_rect={x,y,POSTER_W,image_h};
+    SDL_Texture *texture=poster_textures[category][index];
+    NexusCatalogItem *item=&catalogs[category].items[index];
+
+    panel(r,x,y,POSTER_W,POSTER_H,16,23,36,49);
+    if (texture) {
+        SDL_RenderCopy(r,texture,NULL,&image_rect);
+    } else {
+        static const uint8_t palette[8][3]={
+            {38,72,83},{70,48,82},{82,57,52},{43,77,64},
+            {53,60,94},{81,68,39},{42,79,88},{76,48,69}
+        };
+        int p=index%8;
+        panel(r,x+4,y+4,POSTER_W-8,image_h-8,12,
+              palette[p][0],palette[p][1],palette[p][2]);
+        color(r,102,159,166);
+        SDL_RenderDrawLine(r,x+28,y+28,x+POSTER_W-28,y+image_h-28);
+        SDL_RenderDrawLine(r,x+POSTER_W-28,y+28,x+28,y+image_h-28);
+        color(r,225,239,241);
+        text_limited(r,item->type,x+18,y+image_h-45,2,13);
+    }
+
+    panel(r,x,y+image_h,POSTER_W,52,0,11,20,31);
+    color(r,240,247,249);
+    text_limited(r,item->name,x+12,y+image_h+10,2,17);
+    color(r,155,184,193);
+    text_limited(r,item->release_info,x+12,y+image_h+34,1,22);
+
+    if (index==selected_item) {
+        color(r,51,229,195);
+        SDL_Rect border={x-3,y-3,POSTER_W+6,POSTER_H+6};
+        SDL_RenderDrawRect(r,&border);
+        SDL_Rect border2={x-2,y-2,POSTER_W+4,POSTER_H+4};
+        SDL_RenderDrawRect(r,&border2);
+    }
+}
+
+static void draw_home(SDL_Renderer *r) {
+    NexusCatalog *catalog=&catalogs[active_category];
+    NexusCatalogItem *selected=current_item();
+    int start=(selected_item/VISIBLE_POSTERS)*VISIBLE_POSTERS;
+    color(r,7,13,25); SDL_RenderClear(r);
+    panel(r,0,0,SCREEN_W,116,0,11,20,35);
+    color(r,243,249,251); text(r,"NEXUS",80,47,5);
+    color(r,55,224,197); text(r,"STREMIO",285,58,2);
+    color(r,139,161,174); text(r,"MEDIA CENTER PARA PS4",435,60,2);
+    draw_tabs(r);
+
+    color(r,245,249,251);
+    text(r,CATEGORY_NAMES[active_category],82,241,4);
+    color(r,135,161,175);
+    if (catalog_ready) {
+        char count_text[64];
+        snprintf(count_text,sizeof(count_text),"%d TITULOS",catalog->count);
+        text(r,count_text,82,280,2);
+    } else {
+        text(r,"CONECTE A INTERNET PARA CARREGAR OS CATALOGOS",82,280,2);
+    }
+
+    if (!catalog_ready || catalog->count==0) {
+        panel(r,82,340,1754,360,22,18,34,48);
+        color(r,57,224,197);
+        text(r,active_category==NEXUS_CAT_TV ?
+             "NENHUM CANAL ENCONTRADO" :
+             active_category==NEXUS_CAT_FOOTBALL ?
+             "NENHUM CATALOGO DE FUTEBOL ENCONTRADO" :
+             "CATALOGO INDISPONIVEL",132,430,4);
+        color(r,186,205,214);
+        if (active_category==NEXUS_CAT_TV || active_category==NEXUS_CAT_FOOTBALL) {
+            text(r,"INSTALE UM ADD-ON COMPATIVEL NA SUA CONTA STREMIO",132,510,2);
+            text(r,"E PRESSIONE R PARA ATUALIZAR OS CATALOGOS",132,552,2);
+        } else {
+            text(r,"VERIFIQUE SUA CONEXAO E PRESSIONE R PARA TENTAR NOVAMENTE",132,510,2);
+        }
+    } else {
+        for (int slot=0;slot<VISIBLE_POSTERS;slot++) {
+            int index=start+slot;
+            if (index>=catalog->count) break;
+            draw_poster_card(r,active_category,index,slot);
+        }
+
+        panel(r,82,710,1754,235,22,14,29,43);
+        if (selected) {
+            color(r,55,224,197);
+            text_limited(r,selected->name,120,748,4,48);
+            color(r,235,243,247);
+            text_limited(r,selected->release_info,120,815,2,18);
+            if (selected->rating[0]) {
+                color(r,245,197,100);
+                text(r,"IMDB",370,815,2);
+                color(r,235,243,247);
+                text(r,selected->rating,445,815,2);
+            }
+            color(r,154,181,193);
+            text_limited(r,selected->genres,120,856,2,90);
+            color(r,199,213,220);
+            text_limited(r,selected->description,120,895,1,175);
+        } else {
+            color(r,55,224,197);
+            text(r,"ESCOLHA UM TITULO",120,785,3);
+        }
+    }
+
+    panel(r,0,1005,SCREEN_W,75,0,10,18,31);
+    color(r,55,224,197); text(r,"DUALSHOCK 4",82,1033,2);
+    color(r,180,199,208);
+    text(r,"SETAS: NAVEGAR  |  X: DETALHES  |  OPTIONS: LOGIN QR  |  R: ATUALIZAR",270,1033,2);
+    color(r,124,151,164);
+    text_limited(r,status_text,1420,1033,1,62);
+}
+
+static void draw_details(SDL_Renderer *r) {
+    NexusCatalogItem *item=current_item();
+    color(r,7,13,25); SDL_RenderClear(r);
+    panel(r,0,0,SCREEN_W,116,0,11,20,35);
+    color(r,243,249,251); text(r,"NEXUS STREMIO",82,52,4);
+    if (!item) {
+        color(r,242,248,250); text(r,"TITULO INDISPONIVEL",100,220,4);
+        return;
+    }
+    panel(r,90,180,300,450,18,24,39,52);
+    if (poster_textures[active_category][selected_item]) {
+        SDL_Rect target={98,188,284,434};
+        SDL_RenderCopy(r,poster_textures[active_category][selected_item],NULL,&target);
+    }
+    color(r,55,224,197); text_limited(r,item->name,455,220,5,65);
+    color(r,237,245,248); text_limited(r,item->release_info,455,302,3,30);
+    if (item->rating[0]) {
+        color(r,248,201,100); text(r,"IMDB",455,362,2);
+        color(r,237,245,248); text(r,item->rating,530,362,2);
+    }
+    color(r,162,188,198); text_limited(r,item->genres,455,420,2,95);
+    color(r,215,228,233); text_limited(r,item->description,455,485,2,125);
+    panel(r,455,700,1280,110,18,20,57,67);
+    color(r,55,224,197); text(r,"DETALHES DO CATALOGO CARREGADOS",495,740,3);
+    color(r,186,205,214); text(r,"A INTEGRACAO DE FONTES DE STREAM SERA A PROXIMA ETAPA",495,785,2);
+    color(r,180,199,208); text(r,"O / CIRCULO: VOLTAR AO CATALOGO",90,920,2);
+}
+
+static void draw_qr(SDL_Renderer *r, int x, int y, int box_size) {
+    int quiet=4, modules, scale, actual, ox, oy;
+    if (qr_size<=0) return;
+    modules=qr_size+quiet*2;
+    scale=box_size/modules;
+    actual=modules*scale;
+    ox=x+(box_size-actual)/2; oy=y+(box_size-actual)/2;
+    color(r,250,252,253);
+    { SDL_Rect bg={ox,oy,actual,actual}; SDL_RenderFillRect(r,&bg); }
+    color(r,8,16,28);
+    for (int yy=0;yy<qr_size;yy++) for (int xx=0;xx<qr_size;xx++) {
+        if (qrcodegen_getModule(qr_data,xx,yy)) {
+            SDL_Rect mod={ox+(xx+quiet)*scale,oy+(yy+quiet)*scale,scale,scale};
+            SDL_RenderFillRect(r,&mod);
+        }
+    }
+}
+
+static void draw_login(SDL_Renderer *r) {
+    color(r,7,13,25); SDL_RenderClear(r);
+    panel(r,170,100,1580,880,28,15,31,47);
+    color(r,55,224,197); text(r,"NEXUS STREMIO",245,165,5);
+    color(r,235,245,250);
+    if (app_page==PAGE_LOGIN) {
+        text(r,"VINCULAR CONTA STREMIO",245,250,4);
+        color(r,177,198,209);
+        text(r,"ESCANEIE O QR CODE COM O CELULAR PARA AUTORIZAR",245,315,2);
+        panel(r,280,390,460,460,22,23,43,58);
+        draw_qr(r,300,410,420);
+        color(r,235,245,250); text(r,"CODIGO DE VINCULACAO",850,430,3);
+        color(r,55,224,197); text(r,stremio_code,850,500,8);
+        color(r,177,198,209);
+        text(r,"LINK.STREMIO.COM",850,610,2);
+        text(r,"DIGITE O CODIGO MOSTRADO ACIMA",850,652,2);
+        color(r,235,245,250); text(r,"AGUARDANDO APROVACAO...",850,770,3);
+        color(r,177,198,209); text_limited(r,flow_error,850,820,2,70);
+    } else {
+        text(r,"NAO FOI POSSIVEL CONCLUIR",245,270,4);
+        color(r,255,178,126); text_limited(r,flow_error,245,390,3,80);
+        color(r,177,198,209);
+        text(r,"OPTIONS: TENTAR NOVAMENTE",245,520,2);
+        text(r,"O / CIRCULO: VOLTAR",245,900,2);
+    }
+}
+
+static void draw_screen(SDL_Renderer *r) {
+    if (app_page==PAGE_LOGIN || app_page==PAGE_ERROR) draw_login(r);
+    else if (app_page==PAGE_DETAILS) draw_details(r);
+    else draw_home(r);
 }
 
 static void generate_login_qr(void) {
- qr_size=0;
- if(stremio_link[0] && qrcodegen_encodeText(stremio_link,qr_temp,qr_data,
-      qrcodegen_Ecc_MEDIUM,qrcodegen_VERSION_MIN,20,qrcodegen_Mask_AUTO,true))
-  qr_size=qrcodegen_getSize(qr_data);
-}
-
-static void sync_saved_account(void) {
- if(stremio_load_auth_key(session_key,sizeof(session_key))){
-  app_page=PAGE_ADDONS;
-  snprintf(flow_error,sizeof(flow_error),"SINCRONIZANDO ADD-ONS SALVOS");
-  if(stremio_network_init() && stremio_fetch_addons(session_key,&addon_count,flow_error,sizeof(flow_error))){
-   snprintf(flow_error,sizeof(flow_error),"ADD-ONS CARREGADOS DA CONTA");
-  } else {
-   app_page=PAGE_AUTH_ERROR;
-  }
- }
+    qr_size=0;
+    if (stremio_link[0] &&
+        qrcodegen_encodeText(stremio_link,qr_temp,qr_data,
+        qrcodegen_Ecc_MEDIUM,qrcodegen_VERSION_MIN,20,qrcodegen_Mask_AUTO,true))
+        qr_size=qrcodegen_getSize(qr_data);
 }
 
 static void start_addon_login(void) {
- app_page=PAGE_QR_LOGIN;
- qr_size=0;
- stremio_code[0]=stremio_link[0]=link_token[0]=session_key[0]=user_email[0]='\0';
- flow_error[0]='\0';
- if(!stremio_network_init()){
-  snprintf(flow_error,sizeof(flow_error),"FALHA AO INICIAR REDE HTTPS DO PS4");
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- network_started=1;
- if(!stremio_create_link(stremio_code,sizeof(stremio_code),
-      stremio_link,sizeof(stremio_link),flow_error,sizeof(flow_error))){
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- generate_login_qr();
- if(qr_size<=0){
-  snprintf(flow_error,sizeof(flow_error),"NAO FOI POSSIVEL GERAR O QR CODE");
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- login_started=SDL_GetTicks();
- next_link_poll=login_started+3000;
- snprintf(flow_error,sizeof(flow_error),"AGUARDANDO CONFIRMACAO NO CELULAR");
+    app_page=PAGE_LOGIN;
+    qr_size=0;
+    stremio_code[0]=stremio_link[0]=link_token[0]=session_key[0]=user_email[0]='\0';
+    flow_error[0]='\0';
+    if (!stremio_network_init()) {
+        snprintf(flow_error,sizeof(flow_error),"FALHA AO INICIAR REDE HTTPS DO PS4");
+        app_page=PAGE_ERROR;
+        return;
+    }
+    network_started=1;
+    if (!stremio_create_link(stremio_code,sizeof(stremio_code),
+        stremio_link,sizeof(stremio_link),flow_error,sizeof(flow_error))) {
+        app_page=PAGE_ERROR;
+        return;
+    }
+    generate_login_qr();
+    if (qr_size<=0) {
+        snprintf(flow_error,sizeof(flow_error),"NAO FOI POSSIVEL GERAR O QR CODE");
+        app_page=PAGE_ERROR;
+        return;
+    }
+    login_started=SDL_GetTicks();
+    next_link_poll=login_started+3000;
+    snprintf(flow_error,sizeof(flow_error),"AGUARDANDO CONFIRMACAO NO CELULAR");
+}
+
+static void sync_saved_account(void) {
+    char error[STREMIO_ERROR_MAX];
+    int saved_addons=0;
+    if (stremio_load_auth_key(session_key,sizeof(session_key))) {
+        if (stremio_network_init()) {
+            network_started=1;
+            if (stremio_fetch_addons(session_key,&saved_addons,error,sizeof(error))) {
+                addon_count=saved_addons;
+                snprintf(status_text,sizeof(status_text),"CONTA CONECTADA - %d ADD-ONS",addon_count);
+            }
+        }
+    }
+    load_catalogs();
 }
 
 static void poll_addon_login(void) {
- int result;
- if(app_page!=PAGE_QR_LOGIN || !network_started)return;
- if((uint32_t)(SDL_GetTicks()-login_started)>300000U){
-  snprintf(flow_error,sizeof(flow_error),"CODIGO EXPIRADO - PRESSIONE OPTIONS PARA GERAR OUTRO");
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- result=stremio_poll_link(stremio_code,link_token,sizeof(link_token),flow_error,sizeof(flow_error));
- if(result==STREMIO_AUTH_PENDING){
-  snprintf(flow_error,sizeof(flow_error),"AGUARDANDO CONFIRMACAO NO CELULAR");
-  return;
- }
- if(result==STREMIO_AUTH_FAILED){
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- if(!stremio_login_with_token(link_token,session_key,sizeof(session_key),
-       user_email,sizeof(user_email),flow_error,sizeof(flow_error))){
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- if(!stremio_save_auth_key(session_key)){
-  snprintf(flow_error,sizeof(flow_error),"LOGIN OK, MAS NAO FOI POSSIVEL SALVAR A SESSAO");
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- snprintf(flow_error,sizeof(flow_error),"LOGIN CONFIRMADO - CARREGANDO ADD-ONS");
- if(!stremio_fetch_addons(session_key,&addon_count,flow_error,sizeof(flow_error))){
-  app_page=PAGE_AUTH_ERROR;
-  return;
- }
- snprintf(flow_error,sizeof(flow_error),"SINCRONIZACAO CONCLUIDA");
- app_page=PAGE_ADDONS;
+    int result;
+    if (app_page!=PAGE_LOGIN || !network_started) return;
+    if ((uint32_t)(SDL_GetTicks()-login_started)>300000U) {
+        snprintf(flow_error,sizeof(flow_error),"CODIGO EXPIRADO - OPTIONS PARA GERAR OUTRO");
+        app_page=PAGE_ERROR;
+        return;
+    }
+    result=stremio_poll_link(stremio_code,link_token,sizeof(link_token),
+                             flow_error,sizeof(flow_error));
+    if (result==STREMIO_AUTH_PENDING) {
+        snprintf(flow_error,sizeof(flow_error),"AGUARDANDO CONFIRMACAO NO CELULAR");
+        return;
+    }
+    if (result==STREMIO_AUTH_FAILED) {
+        app_page=PAGE_ERROR;
+        return;
+    }
+    if (!stremio_login_with_token(link_token,session_key,sizeof(session_key),
+        user_email,sizeof(user_email),flow_error,sizeof(flow_error))) {
+        app_page=PAGE_ERROR;
+        return;
+    }
+    if (!stremio_save_auth_key(session_key)) {
+        snprintf(flow_error,sizeof(flow_error),"LOGIN OK, MAS NAO FOI POSSIVEL SALVAR A SESSAO");
+        app_page=PAGE_ERROR;
+        return;
+    }
+    if (!stremio_fetch_addons(session_key,&addon_count,flow_error,sizeof(flow_error))) {
+        app_page=PAGE_ERROR;
+        return;
+    }
+    load_catalogs();
+    app_page=PAGE_HOME;
+    active_category=NEXUS_CAT_TOP_MOVIES;
+    selected_item=0;
+    snprintf(status_text,sizeof(status_text),"LOGIN OK - CATALOGOS ATUALIZADOS");
 }
 
-static void draw_auth_page(SDL_Renderer *r) {
- color(r,8,14,27); SDL_RenderClear(r);
- panel(r,170,100,1580,880,28,15,31,47);
- color(r,55,224,197); text(r,"NEXUS STREMIO",245,165,5);
- color(r,235,245,250);
- if(app_page==PAGE_QR_LOGIN){
-  text(r,"VINCULAR CONTA STREMIO",245,250,4);
-  color(r,177,198,209); text(r,"ESCANEIE O QR CODE COM O CELULAR PARA AUTORIZAR ESTE PS4",245,315,2);
-  panel(r,280,390,460,460,22,23,43,58);
-  draw_qr(r,300,410,420);
-  color(r,235,245,250); text(r,"CODIGO DE VINCULACAO",850,430,3);
-  color(r,55,224,197); text(r,stremio_code,850,500,8);
-  color(r,177,198,209); text(r,"OU ABRA NO CELULAR:",850,610,2);
-  text(r,"HTTPS://LINK.STREMIO.COM",850,652,2);
-  text(r,"DIGITE O CODIGO MOSTRADO ACIMA",850,688,2);
-  color(r,235,245,250); text(r,"AGUARDANDO APROVACAO...",850,770,3);
-  color(r,177,198,209); text(r,flow_error,850,820,2);
- }else if(app_page==PAGE_ADDONS){
-  text(r,"CONTA CONECTADA",245,270,5);
-  color(r,55,224,197); text(r,"ADD-ONS SINCRONIZADOS",245,375,4);
-  color(r,235,245,250); text(r,"FONTES CARREGADAS:",245,475,3);
-  char number[32]; snprintf(number,sizeof(number),"%d",addon_count);
-  color(r,55,224,197); text(r,number,245,555,8);
-  color(r,177,198,209); text(r,"A COLECAO DA SUA CONTA FOI SALVA NO PS4",245,700,2);
-  color(r,177,198,209); text(r,flow_error,245,765,2);
- }else{
-  text(r,"NAO FOI POSSIVEL CONCLUIR",245,270,4);
-  color(r,255,178,126); text(r,flow_error,245,390,3);
-  color(r,177,198,209); text(r,"PRESSIONE OPTIONS PARA TENTAR NOVAMENTE",245,520,2);
- }
- color(r,177,198,209); text(r,"O / CIRCULO: VOLTAR",245,900,2);
- if(app_page==PAGE_QR_LOGIN) text(r,"O CODIGO EXPIRA APOS ALGUNS MINUTOS",900,900,2);
+static void activate_selected(void) {
+    if (catalogs[active_category].count>0) app_page=PAGE_DETAILS;
 }
 
+static void key_event(SDL_Keycode key) {
+    if (app_page==PAGE_LOGIN || app_page==PAGE_ERROR) {
+        if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) app_page=PAGE_HOME;
+        else if (key==SDLK_r || key==SDLK_RETURN) start_addon_login();
+        return;
+    }
+    if (app_page==PAGE_DETAILS) {
+        if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) app_page=PAGE_HOME;
+        return;
+    }
+    switch (key) {
+        case SDLK_UP: move_category(-1); break;
+        case SDLK_DOWN: move_category(1); break;
+        case SDLK_LEFT: move_item(-1); break;
+        case SDLK_RIGHT: move_item(1); break;
+        case SDLK_RETURN: case SDLK_SPACE: activate_selected(); break;
+        case SDLK_ESCAPE: break;
+        case SDLK_l: start_addon_login(); break;
+        case SDLK_r: load_catalogs(); break;
+        case SDLK_h: show_help=!show_help; break;
+        default: break;
+    }
+}
 
-static void draw_screen(SDL_Renderer *r) {
- if(app_page!=PAGE_HOME){draw_auth_page(r);return;}
- color(r,8,14,27); SDL_RenderClear(r);
- panel(r,0,0,280,SCREEN_H,0,12,22,39);
- panel(r,25,38,230,125,20,18,44,57);
- color(r,43,220,190); rounded(r,48,67,44,44,13);
- color(r,6,19,31); SDL_RenderDrawLine(r,59,77,59,101); SDL_RenderDrawLine(r,59,77,81,101); SDL_RenderDrawLine(r,81,77,81,101);
- color(r,244,250,255); text(r,"NEXUS",105,65,4);
- color(r,90,205,194); text(r,"STREMIO",105,103,2);
- for(int i=0;i<NAV_COUNT;i++)nav_item(r,i,i==nav_selected);
- color(r,76,96,113); SDL_RenderDrawLine(r,28,890,250,890);
- text(r,"PS4 NATIVE CLIENT",38,919,2); text(r,"BUILD 0.1",38,951,2);
+static void pad_event(uint8_t button) {
+    if (app_page==PAGE_LOGIN || app_page==PAGE_ERROR) {
+        if (button==PAD_CIRCLE) app_page=PAGE_HOME;
+        else if (button==PAD_OPTIONS) start_addon_login();
+        return;
+    }
+    if (app_page==PAGE_DETAILS) {
+        if (button==PAD_CIRCLE) app_page=PAGE_HOME;
+        return;
+    }
+    switch (button) {
+        case PAD_UP: move_category(-1); break;
+        case PAD_DOWN: move_category(1); break;
+        case PAD_LEFT: move_item(-1); break;
+        case PAD_RIGHT: move_item(1); break;
+        case PAD_CROSS: activate_selected(); break;
+        case PAD_CIRCLE: break;
+        case PAD_OPTIONS: start_addon_login(); break;
+        default: break;
+    }
+}
 
- color(r,235,245,250); text(r,"NEXUS STREMIO",330,52,5);
- color(r,124,153,169); text(r,"MEDIA CENTER NATIVO PARA PLAYSTATION 4",332,100,2);
- panel(r,330,145,1545,340,28,16,43,55); panel(r,330,145,10,340,5,43,220,190);
- color(r,48,214,188); text(r,"SUA CENTRAL DE ENTRETENIMENTO",390,205,3);
- color(r,245,249,252); text(r,"SEU UNIVERSO DE CONTEUDO",390,263,6);
- color(r,172,195,207); text(r,"CATALOGOS, BIBLIOTECA E STREAMS EM UM SO LUGAR",392,330,2);
- text(r,"NAVEGUE COM O DUALSHOCK 4",392,375,2);
- panel(r,1475,205,310,220,23,22,63,73); color(r,48,220,191); rounded(r,1555,252,150,125,26);
- color(r,7,31,39); SDL_RenderDrawLine(r,1614,279,1614,348); SDL_RenderDrawLine(r,1614,279,1670,314); SDL_RenderDrawLine(r,1670,314,1614,348);
- color(r,213,235,240); text(r,"NEXUS",1574,391,2);
+int main(void) {
+    SDL_Window *window=NULL;
+    SDL_Surface *surface=NULL;
+    SDL_Renderer *renderer=NULL;
+    SDL_Joystick *controller=NULL;
+    SDL_Event event;
+    setvbuf(stdout,NULL,_IONBF,0);
 
- color(r,235,245,250); text(r,"EXPLORE",332,540,3);
- color(r,124,153,169); text(r,"ESCOLHA UMA CATEGORIA",332,575,2);
- const int card_x=330,card_y=625,card_w=286,card_h=220,gap=22;
- const uint8_t rgb[CARD_COUNT][3]={{45,79,102},{69,66,112},{102,62,99},{35,92,87},{72,82,91}};
- for(int i=0;i<CARD_COUNT;i++){
-  int x=card_x+i*(card_w+gap); panel(r,x,card_y,card_w,card_h,20,rgb[i][0],rgb[i][1],rgb[i][2]);
-  if(i==card_selected){color(r,54,225,196);SDL_Rect b={x+2,card_y+2,card_w-4,card_h-4};SDL_RenderDrawRect(r,&b);color(r,250,253,255);}
-  else color(r,222,232,239);
-  text(r,CARD_LABELS[i],x+22,card_y+150,3); color(r,197,216,225); text(r,CARD_HINTS[i],x+22,card_y+184,1);
- }
- panel(r,330,890,1545,86,16,13,25,41);
- color(r,52,215,190); text(r,"STATUS",356,913,2);
- color(r,177,198,209); text(r,status_text,458,913,2);
- if(show_help){
-  panel(r,1080,740,760,210,20,22,37,55); color(r,55,224,197); text(r,"CONTROLES",1115,775,3);
-  color(r,236,246,250); text(r,"SETAS: NAVEGAR",1115,825,2); text(r,"X: CONFIRMAR   O: VOLTAR",1115,860,2); text(r,"OPTIONS: AJUDA",1115,895,2);
- }
- color(r,112,135,151); text(r,"SETAS NAVEGAM  |  X CONFIRMA  |  O VOLTA  |  OPTIONS AJUDA",335,1015,2);
-}
-static void move_nav(int d){nav_selected=(nav_selected+d+NAV_COUNT)%NAV_COUNT;}
-static void move_card(int d){card_selected=(card_selected+d+CARD_COUNT)%CARD_COUNT;}
-static void activate(void){
- if(nav_selected==4){start_addon_login();return;}
- active_page=nav_selected;
- status_text=active_page==0?"INICIO SELECIONADO - NAVEGUE PELO MENU LATERAL":
- "SECAO SELECIONADA - CONECTE SUA CONTA NA SECAO ADD-ONS";
-}
-static void key_event(SDL_Keycode k){
- if(app_page!=PAGE_HOME){
-  if(k==SDLK_ESCAPE||k==SDLK_BACKSPACE){app_page=PAGE_HOME;status_text="RETORNOU AO INICIO";}
-  else if(k==SDLK_h){app_page=PAGE_HOME;status_text="RETORNOU AO INICIO";}
-  else if(k==SDLK_r||k==SDLK_RETURN){start_addon_login();}
-  return;
- }
- switch(k){
-  case SDLK_UP:move_nav(-1);break;case SDLK_DOWN:move_nav(1);break;
-  case SDLK_LEFT:move_card(-1);break;case SDLK_RIGHT:move_card(1);break;
-  case SDLK_RETURN:case SDLK_SPACE:activate();break;
-  case SDLK_ESCAPE:case SDLK_BACKSPACE:nav_selected=0;active_page=0;status_text="RETORNOU AO INICIO";break;
-  case SDLK_h:show_help=!show_help;break;default:break;
- }
-}
-static void pad_event(uint8_t b){
- if(app_page!=PAGE_HOME){
-  if(b==PAD_CIRCLE){app_page=PAGE_HOME;status_text="RETORNOU AO INICIO";}
-  else if(b==PAD_OPTIONS){start_addon_login();}
-  return;
- }
- switch(b){
-  case PAD_UP:move_nav(-1);break;case PAD_DOWN:move_nav(1);break;
-  case PAD_LEFT:move_card(-1);break;case PAD_RIGHT:move_card(1);break;
-  case PAD_CROSS:activate();break;
-  case PAD_CIRCLE:nav_selected=0;active_page=0;status_text="RETORNOU AO INICIO";break;
-  case PAD_OPTIONS:show_help=!show_help;break;default:break;
- }
-}
-int main(void){
- SDL_Window *window=NULL; SDL_Surface *surface=NULL; SDL_Renderer *renderer=NULL;
- SDL_Joystick *controller=NULL; SDL_Event event;
- setvbuf(stdout,NULL,_IONBF,0);
- if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_JOYSTICK)!=0){
-  printf("NEXUS STREMIO: SDL_Init falhou: %s\n",SDL_GetError());
-  for(;;)sceKernelUsleep(1000000);
- }
- SDL_JoystickEventState(SDL_ENABLE);
- if(SDL_NumJoysticks()>0)controller=SDL_JoystickOpen(0);
- window=SDL_CreateWindow("NEXUS STREMIO",SDL_WINDOWPOS_UNDEFINED,SDL_WINDOWPOS_UNDEFINED,SCREEN_W,SCREEN_H,0);
- if(!window){printf("NEXUS STREMIO: janela falhou: %s\n",SDL_GetError());for(;;)sceKernelUsleep(1000000);}
- surface=SDL_GetWindowSurface(window);renderer=SDL_CreateSoftwareRenderer(surface);
- sync_saved_account();
- if(!renderer){printf("NEXUS STREMIO: renderer falhou: %s\n",SDL_GetError());for(;;)sceKernelUsleep(1000000);}
- for(;;){
-  if(app_page==PAGE_QR_LOGIN && (int32_t)(SDL_GetTicks()-next_link_poll)>=0){next_link_poll=SDL_GetTicks()+3000;poll_addon_login();}
-  while(SDL_PollEvent(&event)){
-   if(event.type==SDL_KEYDOWN)key_event(event.key.keysym.sym);
-   else if(event.type==SDL_JOYBUTTONDOWN)pad_event(event.jbutton.button);
-  }
-  draw_screen(renderer);SDL_RenderPresent(renderer);SDL_UpdateWindowSurface(window);
-  sceKernelUsleep(16000);
- }
- if(controller)SDL_JoystickClose(controller);if(renderer)SDL_DestroyRenderer(renderer);
- if(window)SDL_DestroyWindow(window);SDL_Quit();return 0;
+    if (SDL_Init(SDL_INIT_VIDEO|SDL_INIT_JOYSTICK)!=0) {
+        printf("NEXUS STREMIO: SDL_Init falhou: %s\n",SDL_GetError());
+        for(;;) sceKernelUsleep(1000000);
+    }
+    SDL_JoystickEventState(SDL_ENABLE);
+    if (SDL_NumJoysticks()>0) controller=SDL_JoystickOpen(0);
+
+    window=SDL_CreateWindow("NEXUS STREMIO",SDL_WINDOWPOS_UNDEFINED,
+        SDL_WINDOWPOS_UNDEFINED,SCREEN_W,SCREEN_H,0);
+    if (!window) {
+        printf("NEXUS STREMIO: janela falhou: %s\n",SDL_GetError());
+        for(;;) sceKernelUsleep(1000000);
+    }
+    surface=SDL_GetWindowSurface(window);
+    renderer=SDL_CreateSoftwareRenderer(surface);
+    if (!renderer) {
+        printf("NEXUS STREMIO: renderer falhou: %s\n",SDL_GetError());
+        for(;;) sceKernelUsleep(1000000);
+    }
+    g_renderer=renderer;
+
+    sync_saved_account();
+
+    for (;;) {
+        if (app_page==PAGE_LOGIN &&
+            (int32_t)(SDL_GetTicks()-next_link_poll)>=0) {
+            next_link_poll=SDL_GetTicks()+3000;
+            poll_addon_login();
+        }
+        while (SDL_PollEvent(&event)) {
+            if (event.type==SDL_KEYDOWN) key_event(event.key.keysym.sym);
+            else if (event.type==SDL_JOYBUTTONDOWN) pad_event(event.jbutton.button);
+        }
+        draw_screen(renderer);
+        SDL_RenderPresent(renderer);
+        SDL_UpdateWindowSurface(window);
+        sceKernelUsleep(16000);
+    }
+
+    free_all_posters();
+    if (controller) SDL_JoystickClose(controller);
+    if (renderer) SDL_DestroyRenderer(renderer);
+    if (window) SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
 }
