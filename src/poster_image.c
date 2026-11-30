@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
@@ -23,7 +24,7 @@ SDL_Texture *nexus_load_poster(SDL_Renderer *renderer, const char *url) {
     SDL_Surface *surface = NULL;
     SDL_Texture *texture = NULL;
 
-    if (!renderer || !url || !(url[0] == 'h' && url[1] == 't' && url[2] == 't' && url[3] == 'p'))
+    if (!renderer || !url || strncmp(url, "https://", 8) != 0)
         return NULL;
 
     download = (unsigned char *)malloc(POSTER_DOWNLOAD_LIMIT);
