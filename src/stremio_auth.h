@@ -17,6 +17,10 @@ enum {
 };
 
 int stremio_network_init(void);
+int stremio_http_get(const char *url, char *response, size_t response_cap,
+                     size_t *response_size, int *http_status);
+int stremio_http_download(const char *url, unsigned char *buffer, size_t buffer_cap,
+                          size_t *response_size);
 int stremio_create_link(char *code, size_t code_cap, char *link, size_t link_cap,
                         char *error, size_t error_cap);
 int stremio_poll_link(const char *code, char *link_token, size_t token_cap,
