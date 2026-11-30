@@ -25,19 +25,23 @@ jobs:
           ref: master
           path: toolchain-source
 
-      - name: Point SDK Dockerfile to the actual v0.5.4 asset
+      - name: Patch SDK Dockerfile for current release archive layout
         run: |
           python3 - <<'PY'
           from pathlib import Path
           p = Path("toolchain-source/Dockerfile")
           s = p.read_text()
-          old = "curl -L https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/$OO_TOOLCHAIN_VERSION/$OO_TOOLCHAIN_VERSION.tar.gz"
-          new = "curl -fL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
-          if old not in s:
-              raise SystemExit("Expected upstream download URL was not found; stopping instead of applying an unsafe patch.")
-          p.write_text(s.replace(old, new))
+          start = s.index("RUN mkdir -p $OO_PS4_TOOLCHAIN/")
+          end = s.index("\n\n# RUNTIME STAGE", start)
+          replacement = """RUN mkdir -p "$OO_PS4_TOOLCHAIN" /tmp/oo-unpack && \\
+              curl -fL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -o /tmp/oo-toolchain.tar.gz && \\
+              tar -xzf /tmp/oo-toolchain.tar.gz -C /tmp/oo-unpack && \\
+              SDK_ROOT="$(dirname "$(find /tmp/oo-unpack -type f -name link.x -print -quit)")" && \\
+              test -n "$SDK_ROOT" && test -f "$SDK_ROOT/link.x" && \\
+              cp -a "$SDK_ROOT"/. "$OO_PS4_TOOLCHAIN"/"""
+          p.write_text(s[:start] + replacement + s[end:])
           PY
-          grep -n 'curl -fL' toolchain-source/Dockerfile
+          sed -n '29,47p' toolchain-source/Dockerfile
 
       - name: Build OpenOrbis SDK container
         run: docker build --build-arg OO_TOOLCHAIN_VERSION=v0.5.4 -t nexus-openorbis-sdk toolchain-source
