@@ -292,18 +292,26 @@ static void draw_home(SDL_Renderer *r) {
     color(r,243,249,251); text(r,"NEXUS",80,47,5);
     color(r,55,224,197); text(r,"STREMIO",285,58,2);
     color(r,139,161,174); text(r,"MEDIA CENTER PARA PS4",435,60,2);
-    draw_tabs(r);
-
-    color(r,245,249,251);
-    text(r,CATEGORY_NAMES[active_category],82,241,4);
+    /* Netflix-inspired home: category tabs removed. */
+    color(r,55,224,197);
+    text(r,CATEGORY_NAMES[active_category],82,145,2);
     color(r,135,161,175);
     if (catalog_loaded[active_category]) {
         char count_text[64];
         snprintf(count_text,sizeof(count_text),"%d TITULOS",catalog->count);
-        text(r,count_text,82,280,2);
+        text(r,count_text,82,180,1);
     } else {
-        text(r,"CONECTE A INTERNET PARA CARREGAR OS CATALOGOS",82,280,2);
+        text(r,"CONECTE A INTERNET PARA CARREGAR OS CATALOGOS",82,180,1);
     }
+    if (selected) {
+        color(r,245,249,251);
+        text_limited(r,selected->name,82,210,4,52);
+        color(r,180,199,208);
+        text_limited(r,selected->description,82,265,1,105);
+    }
+    panel(r,82,294,190,48,12,35,180,145);
+    color(r,255,255,255);
+    text(r,"> PLAY",112,309,2);
 
     if (!catalog_loaded[active_category] || catalog->count==0) {
         panel(r,82,340,1754,360,22,18,34,48);
@@ -379,9 +387,10 @@ static void draw_details(SDL_Renderer *r) {
     }
     color(r,162,188,198); text_limited(r,item->genres,455,420,2,95);
     color(r,215,228,233); text_limited(r,item->description,455,485,2,125);
-    panel(r,455,700,1280,110,18,20,57,67);
-    color(r,55,224,197); text(r,"DETALHES DO CATALOGO CARREGADOS",495,740,3);
-    color(r,186,205,214); text(r,"A INTEGRACAO DE FONTES DE STREAM SERA A PROXIMA ETAPA",495,785,2);
+    panel(r,455,700,330,82,18,35,180,145);
+    color(r,255,255,255); text(r,"> PLAY",500,727,4);
+    color(r,186,205,214);
+    text(r,"PLAYER DE STREAM AINDA NAO INTEGRADO",455,820,1);
     color(r,180,199,208); text(r,"O / CIRCULO: VOLTAR AO CATALOGO",90,920,2);
 }
 
@@ -537,6 +546,8 @@ static void key_event(SDL_Keycode key) {
     }
     if (app_page==PAGE_DETAILS) {
         if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) app_page=PAGE_HOME;
+        else if (key==SDLK_RETURN || key==SDLK_SPACE)
+            snprintf(status_text,sizeof(status_text),"PLAYER DE STREAM AINDA NAO INTEGRADO");
         return;
     }
     switch (key) {
@@ -561,6 +572,8 @@ static void pad_event(uint8_t button) {
     }
     if (app_page==PAGE_DETAILS) {
         if (button==PAD_CIRCLE) app_page=PAGE_HOME;
+        else if (button==PAD_CROSS)
+            snprintf(status_text,sizeof(status_text),"PLAYER DE STREAM AINDA NAO INTEGRADO");
         return;
     }
     switch (button) {
