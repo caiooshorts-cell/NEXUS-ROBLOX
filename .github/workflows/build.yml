@@ -1,0 +1,48 @@
+name: Build NEXUS ROBLOX PKG
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout NEXUS ROBLOX
+        uses: actions/checkout@v4
+
+      - name: Checkout OpenOrbis toolchain source
+        uses: actions/checkout@v4
+        with:
+          repository: OpenOrbis/OpenOrbis-PS4-Toolchain
+          ref: master
+          path: toolchain-source
+
+      - name: Build OpenOrbis SDK container
+        run: |
+          docker build \
+            --build-arg OO_TOOLCHAIN_VERSION=v0.5.4 \
+            -t nexus-openorbis-sdk \
+            toolchain-source
+
+      - name: Generate icon and build PKG
+        run: |
+          python3 tools/make_icon.py
+          chmod -R a+rwX "$GITHUB_WORKSPACE"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            nexus-openorbis-sdk \
+            bash -lc 'export OO_PS4_TOOLCHAIN=/lib/OpenOrbisSDK && make'
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-ROBLOX-PKG
+          path: "*.pkg"
+          if-no-files-found: error
+          retention-days: 14
