@@ -90,6 +90,10 @@ static int http_request(const char *url, int method, const char *post_body,
                                         ORBIS_HTTP_VERSION_1_1, 1);
     if (template_id < 0) goto cleanup;
 
+    /* Cinemeta currently answers catalog requests with HTTP 307 redirects.
+       Follow redirects so the PS4 reaches the final JSON response. */
+    sceHttpSetAutoRedirect(template_id, 1);
+
     connection_id = sceHttpCreateConnectionWithURL(template_id, url, 1);
     if (connection_id < 0) goto cleanup;
 
