@@ -12,6 +12,7 @@
 #include "poster_image.h"
 #include "qrcodegen.h"
 #include "font_atlas.h"
+#include "video_player.h"
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
@@ -23,7 +24,7 @@
 #define HOME_FIRST_X 80
 #define HOME_FIRST_Y 290
 
-enum { PAGE_HOME=0, PAGE_LOGIN=1, PAGE_ERROR=2, PAGE_DETAILS=3 };
+enum { PAGE_HOME=0, PAGE_LOGIN=1, PAGE_ERROR=2, PAGE_DETAILS=3, PAGE_PLAYER=4 };
 enum { PAD_CROSS=0, PAD_CIRCLE=1, PAD_OPTIONS=9,
        PAD_UP=13, PAD_DOWN=14, PAD_LEFT=15, PAD_RIGHT=16 };
 
@@ -62,12 +63,13 @@ static int active_row = 0;
 static int active_category = NEXUS_CAT_TOP_MOVIES;
 static int selected_item = 0;
 static uint8_t poster_attempted[NEXUS_CATALOG_COUNT][NEXUS_CATALOG_ITEMS];
-enum { IO_NONE=0, IO_CATALOG=1, IO_POSTER=2 };
+enum { IO_NONE=0, IO_CATALOG=1, IO_POSTER=2, IO_STREAM=3 };
 typedef struct NexusIoJob {
     int task;
     int category;
     int item;
     char url[512];
+    NexusCatalogItem media;
 } NexusIoJob;
 static SDL_Thread *io_thread = NULL;
 static SDL_atomic_t io_done;
@@ -79,6 +81,8 @@ static int io_poster_ok = 0;
 static NexusCatalog io_catalog_result;
 static NexusPosterPixels io_poster_result;
 static char io_error[STREMIO_ERROR_MAX];
+static int io_stream_ok=0;
+static char io_stream_url[1536];
 static int app_page = PAGE_HOME;
 static int network_started = 0;
 static int addon_count = 0;
@@ -210,6 +214,11 @@ static int io_worker(void *opaque) {
         } else snprintf(io_error,sizeof(io_error),"MEMORIA INSUFICIENTE PARA O CATALOGO");
     } else if (job.task==IO_POSTER) {
         io_poster_ok=nexus_download_poster(job.url,&io_poster_result);
+    } else if (job.task==IO_STREAM) {
+        io_stream_url[0]='\0';
+        io_stream_ok=stremio_catalog_resolve_stream(&job.media,io_stream_url,
+                                                    sizeof(io_stream_url),
+                                                    io_error,sizeof(io_error));
     }
     SDL_AtomicSet(&io_done,1);
     return 0;
@@ -223,7 +232,7 @@ static int start_io_task(int task,int category,int item,const char *url) {
     job->task=task; job->category=category; job->item=item;
     if (url) snprintf(job->url,sizeof(job->url),"%s",url);
     io_task=task; io_category=category; io_item=item;
-    io_count=0; io_poster_ok=0;
+    io_count=0; io_poster_ok=0; io_stream_ok=0; io_stream_url[0]='\0';
     SDL_AtomicSet(&io_done,0);
     io_thread=SDL_CreateThread(io_worker,"nexus-io",job);
     if (!io_thread) {
@@ -256,6 +265,22 @@ static void service_io(void) {
             poster_textures[io_category][io_item]=
                 nexus_create_poster_texture(g_renderer,&io_poster_result);
         nexus_free_poster_pixels(&io_poster_result);
+    } else if (io_task==IO_STREAM) {
+        if (io_stream_ok) {
+            char player_error[STREMIO_ERROR_MAX];
+            if (nexus_video_open(io_stream_url,player_error,sizeof(player_error))) {
+                app_page=PAGE_PLAYER;
+                snprintf(status_text,sizeof(status_text),"REPRODUZINDO FONTE DIRETA");
+            } else {
+                app_page=PAGE_DETAILS;
+                snprintf(status_text,sizeof(status_text),"%s",
+                         player_error[0] ? player_error : "NAO FOI POSSIVEL ABRIR O STREAM");
+            }
+        } else {
+            app_page=PAGE_DETAILS;
+            snprintf(status_text,sizeof(status_text),"%s",
+                     io_error[0] ? io_error : "NENHUM STREAM COMPATIVEL FOI ENCONTRADO");
+        }
     }
     io_task=IO_NONE; io_category=-1; io_item=-1;
 }
@@ -448,8 +473,8 @@ static void draw_details(SDL_Renderer *r) {
     panel(r,455,700,330,82,18,35,180,145);
     color(r,255,255,255); text(r,"> PLAY",500,727,4);
     color(r,186,205,214);
-    text(r,"PLAY: STREAM E DECODIFICADOR AINDA NAO CONECTADOS",455,820,1);
-    color(r,180,199,208); text(r,"X: PLAY  |  O / CIRCULO: VOLTAR AO CATALOGO",90,920,2);
+    text_limited(r,status_text,455,820,2,88);
+    color(r,180,199,208); text(r,"X: TENTAR PLAY  |  O / CIRCULO: VOLTAR AO CATALOGO",90,920,2);
 }
 
 static void draw_qr(SDL_Renderer *r, int x, int y, int box_size) {
@@ -497,9 +522,23 @@ static void draw_login(SDL_Renderer *r) {
     }
 }
 
+
+static void draw_player(SDL_Renderer *r) {
+    color(r,0,0,0);
+    SDL_RenderClear(r);
+    if (!nexus_video_render(r)) {
+        color(r,235,240,244);
+        text(r,"CARREGANDO VIDEO...",760,490,4);
+    }
+    panel(r,0,1005,SCREEN_W,75,0,10,14,20);
+    color(r,240,244,247);
+    text(r,"X: PAUSAR / CONTINUAR  |  O: VOLTAR AO TITULO",80,1032,2);
+}
+
 static void draw_screen(SDL_Renderer *r) {
     if (app_page==PAGE_LOGIN || app_page==PAGE_ERROR) draw_login(r);
     else if (app_page==PAGE_DETAILS) draw_details(r);
+    else if (app_page==PAGE_PLAYER) draw_player(r);
     else draw_home(r);
 }
 
@@ -593,8 +632,47 @@ static void poll_addon_login(void) {
     snprintf(status_text,sizeof(status_text),"LOGIN OK - CATALOGOS ATUALIZADOS");
 }
 
+
+static void start_selected_play(void) {
+    NexusCatalogItem *item=current_item();
+    NexusIoJob *job;
+    if (!item) {
+        snprintf(status_text,sizeof(status_text),"SELECIONE UM TITULO PRIMEIRO");
+        return;
+    }
+    if (io_thread) {
+        snprintf(status_text,sizeof(status_text),"AGUARDE O CARREGAMENTO ATUAL E PRESSIONE X");
+        return;
+    }
+    job=(NexusIoJob *)calloc(1,sizeof(NexusIoJob));
+    if (!job) {
+        snprintf(status_text,sizeof(status_text),"SEM MEMORIA PARA INICIAR O PLAY");
+        return;
+    }
+    job->task=IO_STREAM;
+    job->category=active_category;
+    job->item=selected_item;
+    job->media=*item;
+    io_task=IO_STREAM;
+    io_category=active_category;
+    io_item=selected_item;
+    io_stream_ok=0;
+    io_stream_url[0]='\0';
+    io_error[0]='\0';
+    SDL_AtomicSet(&io_done,0);
+    io_thread=SDL_CreateThread(io_worker,"nexus-stream",job);
+    if (!io_thread) {
+        free(job);
+        io_task=IO_NONE;
+        snprintf(status_text,sizeof(status_text),"NAO FOI POSSIVEL BUSCAR A FONTE");
+        return;
+    }
+    app_page=PAGE_DETAILS;
+    snprintf(status_text,sizeof(status_text),"BUSCANDO FONTE NOS ADD-ONS DA SUA CONTA...");
+}
+
 static void activate_selected(void) {
-    if (catalogs[active_category].count>0) app_page=PAGE_DETAILS;
+    if (catalogs[active_category].count>0) start_selected_play();
 }
 
 static int analog_x_direction=0;
@@ -621,10 +699,18 @@ static void key_event(SDL_Keycode key) {
         else if (key==SDLK_r || key==SDLK_RETURN) start_addon_login();
         return;
     }
+    if (app_page==PAGE_PLAYER) {
+        if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) {
+            nexus_video_stop();
+            app_page=PAGE_HOME;
+        } else if (key==SDLK_RETURN || key==SDLK_SPACE) {
+            nexus_video_toggle_pause();
+        }
+        return;
+    }
     if (app_page==PAGE_DETAILS) {
         if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) app_page=PAGE_HOME;
-        else if (key==SDLK_RETURN || key==SDLK_SPACE)
-            snprintf(status_text,sizeof(status_text),"PLAYER DE STREAM AINDA NAO INTEGRADO");
+        else if (key==SDLK_RETURN || key==SDLK_SPACE) start_selected_play();
         return;
     }
     switch (key) {
@@ -647,10 +733,18 @@ static void pad_event(uint8_t button) {
         else if (button==PAD_OPTIONS) start_addon_login();
         return;
     }
+    if (app_page==PAGE_PLAYER) {
+        if (button==PAD_CIRCLE) {
+            nexus_video_stop();
+            app_page=PAGE_HOME;
+        } else if (button==PAD_CROSS) {
+            nexus_video_toggle_pause();
+        }
+        return;
+    }
     if (app_page==PAGE_DETAILS) {
         if (button==PAD_CIRCLE) app_page=PAGE_HOME;
-        else if (button==PAD_CROSS)
-            snprintf(status_text,sizeof(status_text),"PLAYER DE STREAM AINDA NAO INTEGRADO");
+        else if (button==PAD_CROSS) start_selected_play();
         return;
     }
     switch (button) {
@@ -729,6 +823,7 @@ int main(void) {
         sceKernelUsleep(33000);
     }
 
+    nexus_video_stop();
     free_all_posters();
     if (font_atlas) SDL_DestroyTexture(font_atlas);
     if (controller) SDL_JoystickClose(controller);
