@@ -11,6 +11,7 @@
 #include "stremio_catalog.h"
 #include "poster_image.h"
 #include "qrcodegen.h"
+#include "font_atlas.h"
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
