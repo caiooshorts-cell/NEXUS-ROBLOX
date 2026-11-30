@@ -10,7 +10,7 @@
 - [x] Fluxo de vinculação de conta por código/QR
 - [x] Troca de token por chave de sessão Stremio
 - [x] Sincronização e persistência da coleção de add-ons
-- [ ] Build desta versão de autenticação confirmado
+- [x] Build desta versão de autenticação confirmado (Actions #20)
 - [ ] Teste de autenticação real no PS4 Fat / firmware 13.52
 
 ## Aplicativo
@@ -33,3 +33,7 @@ O QR não contém a senha ou a chave de sessão. A autorização ocorre no site 
 O código usa a pilha HTTPS do PS4 sem aceitar certificados inválidos por callback permissivo. Ainda é necessário validar a conectividade, certificados, endpoints e persistência em um PS4 real.
 
 A implementação de login está no código; não declarar a sincronização funcional em hardware até o teste real. A geração de um PKG, sozinha, não prova a execução ou conectividade no console.
+
+
+Build #20: https://github.com/caiooshorts-cell/NEXUS-ROBLOX/actions/runs/46351670774
+Artifact: NEXUS-STREMIO-PKG (ID 15347005573; 5,975,506 bytes; expires 2026-12-14).
