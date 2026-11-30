@@ -296,7 +296,7 @@ int stremio_poll_link(const char *code, char *link_token, size_t token_cap,
     snprintf(url, sizeof(url), "%s%s", LINK_READ_PREFIX, code);
 
     if (http_request(url, ORBIS_METHOD_GET, NULL,
-                     response, sizeof(response), &status) != 0) {
+                     response, sizeof(response), &status, NULL) != 0) {
         copy_error(error, error_cap, "Falha de rede ao verificar vinculacao");
         return STREMIO_AUTH_FAILED;
     }
@@ -355,7 +355,7 @@ int stremio_login_with_token(const char *link_token, char *auth_key, size_t auth
     snprintf(body, sizeof(body), "{\"token\":\"%s\"}", safe_token);
 
     if (http_request(url, ORBIS_METHOD_POST, body,
-                     response, sizeof(response), &status) != 0 || status != 200) {
+                     response, sizeof(response), &status, NULL) != 0 || status != 200) {
         copy_error(error, error_cap, "Falha ao autenticar na conta Stremio");
         return 0;
     }
@@ -403,7 +403,7 @@ int stremio_fetch_addons(const char *auth_key, int *addon_count,
     snprintf(body, sizeof(body), "{\"authKey\":\"%s\",\"update\":true}", safe_key);
 
     if (http_request(url, ORBIS_METHOD_POST, body,
-                     response, sizeof(response), &status) != 0 || status != 200) {
+                     response, sizeof(response), &status, NULL) != 0 || status != 200) {
         copy_error(error, error_cap, "Falha ao carregar os add-ons da conta");
         return 0;
     }
@@ -471,4 +471,24 @@ int stremio_load_auth_key(char *auth_key, size_t auth_cap) {
         auth_key[--len] = '\0';
     }
     return len > 0;
+}
+
+
+int stremio_http_get(const char *url, char *response, size_t response_cap,
+                     size_t *response_size, int *http_status) {
+    int status = 0;
+    if (!url || !response || response_cap < 2 || !g_network_ready) return 0;
+    if (http_request(url, ORBIS_METHOD_GET, NULL, response, response_cap,
+                     &status, response_size) != 0) return 0;
+    if (http_status) *http_status = status;
+    return status == 200;
+}
+
+int stremio_http_download(const char *url, unsigned char *buffer, size_t buffer_cap,
+                          size_t *response_size) {
+    int status = 0;
+    if (!url || !buffer || buffer_cap < 2 || !g_network_ready) return 0;
+    if (http_request(url, ORBIS_METHOD_GET, NULL, (char *)buffer, buffer_cap,
+                     &status, response_size) != 0) return 0;
+    return status == 200 && response_size && *response_size > 0;
 }
