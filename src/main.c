@@ -63,7 +63,7 @@ static int active_row = 0;
 static int active_category = NEXUS_CAT_TOP_MOVIES;
 static int selected_item = 0;
 static uint8_t poster_attempted[NEXUS_CATALOG_COUNT][NEXUS_CATALOG_ITEMS];
-enum { IO_NONE=0, IO_CATALOG=1, IO_POSTER=2, IO_STREAM=3 };
+enum { IO_NONE=0, IO_CATALOG=1, IO_POSTER=2, IO_STREAM=3, IO_SYNC=4 };
 typedef struct NexusIoJob {
     int task;
     int category;
@@ -83,6 +83,7 @@ static NexusPosterPixels io_poster_result;
 static char io_error[STREMIO_ERROR_MAX];
 static int io_stream_ok=0;
 static char io_stream_url[1536];
+static int io_sync_ok=0;
 static int app_page = PAGE_HOME;
 static int network_started = 0;
 static int addon_count = 0;
@@ -219,6 +220,21 @@ static int io_worker(void *opaque) {
         io_stream_ok=stremio_catalog_resolve_stream(&job.media,io_stream_url,
                                                     sizeof(io_stream_url),
                                                     io_error,sizeof(io_error));
+    } else if (job.task==IO_SYNC) {
+        char sync_error[STREMIO_ERROR_MAX];
+        int saved_addons=0;
+        sync_error[0]='\0';
+        io_sync_ok=0;
+        if (stremio_load_auth_key(session_key,sizeof(session_key))) {
+            if (stremio_network_init() &&
+                stremio_fetch_addons(session_key,&saved_addons,sync_error,sizeof(sync_error))) {
+                addon_count=saved_addons;
+                io_sync_ok=1;
+            }
+        } else {
+            /* Network startup is also kept off the render thread for guest mode. */
+            io_sync_ok=stremio_network_init();
+        }
     }
     SDL_AtomicSet(&io_done,1);
     return 0;
@@ -281,6 +297,15 @@ static void service_io(void) {
             snprintf(status_text,sizeof(status_text),"%s",
                      io_error[0] ? io_error : "NENHUM STREAM COMPATIVEL FOI ENCONTRADO");
         }
+    } else if (io_task==IO_SYNC) {
+        for (int c=0;c<NEXUS_CATALOG_COUNT;c++) {
+            catalog_loaded[c]=0;
+            destroy_category_posters(c);
+        }
+        if (io_sync_ok && session_key[0])
+            snprintf(status_text,sizeof(status_text),"CONTA STREMIO CONECTADA - %d ADD-ONS",addon_count);
+        else
+            snprintf(status_text,sizeof(status_text),"PRONTO - BUSCANDO CATALOGOS");
     }
     io_task=IO_NONE; io_category=-1; io_item=-1;
 }
@@ -577,21 +602,6 @@ static void start_addon_login(void) {
     snprintf(flow_error,sizeof(flow_error),"AGUARDANDO CONFIRMACAO NO CELULAR");
 }
 
-static void sync_saved_account(void) {
-    char error[STREMIO_ERROR_MAX];
-    int saved_addons=0;
-    if (stremio_load_auth_key(session_key,sizeof(session_key))) {
-        if (stremio_network_init()) {
-            network_started=1;
-            if (stremio_fetch_addons(session_key,&saved_addons,error,sizeof(error))) {
-                addon_count=saved_addons;
-                snprintf(status_text,sizeof(status_text),"CONTA CONECTADA - %d ADD-ONS",addon_count);
-            }
-        }
-    }
-    snprintf(status_text,sizeof(status_text),"PRONTO - CARREGANDO FILEIRAS EM SEGUNDO PLANO");
-}
-
 static void poll_addon_login(void) {
     int result;
     if (app_page!=PAGE_LOGIN || !network_started) return;
@@ -800,7 +810,7 @@ int main(void) {
     }
 
     stremio_catalog_init(catalogs);
-    sync_saved_account();
+    start_io_task(IO_SYNC,-1,-1,NULL);
     active_row=0;
     active_category=SHELF_ORDER[active_row];
 
