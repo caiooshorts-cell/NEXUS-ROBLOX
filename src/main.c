@@ -243,14 +243,17 @@ static void draw_tabs(SDL_Renderer *r) {
 }
 
 static void draw_poster_card(SDL_Renderer *r, int category, int index, int slot) {
-    int x=FIRST_POSTER_X+slot*(POSTER_W+POSTER_GAP);
-    int y=FIRST_POSTER_Y;
-    int image_h=POSTER_H-52;
-    SDL_Rect image_rect={x,y,POSTER_W,image_h};
+    int selected=(index==selected_item);
+    int w=selected ? 250 : POSTER_W;
+    int h=selected ? 370 : POSTER_H;
+    int image_h=h-58;
+    int x=FIRST_POSTER_X+slot*(POSTER_W+POSTER_GAP)-(selected ? 13 : 0);
+    int y=FIRST_POSTER_Y-(selected ? 22 : 0);
+    SDL_Rect image_rect={x+3,y+3,w-6,image_h-3};
     SDL_Texture *texture=poster_textures[category][index];
     NexusCatalogItem *item=&catalogs[category].items[index];
 
-    panel(r,x,y,POSTER_W,POSTER_H,16,23,36,49);
+    panel(r,x,y,w,h,selected ? 18 : 14,23,36,49);
     if (texture) {
         SDL_RenderCopy(r,texture,NULL,&image_rect);
     } else {
@@ -259,26 +262,26 @@ static void draw_poster_card(SDL_Renderer *r, int category, int index, int slot)
             {53,60,94},{81,68,39},{42,79,88},{76,48,69}
         };
         int p=index%8;
-        panel(r,x+4,y+4,POSTER_W-8,image_h-8,12,
+        panel(r,x+4,y+4,w-8,image_h-8,12,
               palette[p][0],palette[p][1],palette[p][2]);
         color(r,102,159,166);
-        SDL_RenderDrawLine(r,x+28,y+28,x+POSTER_W-28,y+image_h-28);
-        SDL_RenderDrawLine(r,x+POSTER_W-28,y+28,x+28,y+image_h-28);
+        SDL_RenderDrawLine(r,x+28,y+28,x+w-28,y+image_h-28);
+        SDL_RenderDrawLine(r,x+w-28,y+28,x+28,y+image_h-28);
         color(r,225,239,241);
         text_limited(r,item->type,x+18,y+image_h-45,2,13);
     }
 
-    panel(r,x,y+image_h,POSTER_W,52,0,11,20,31);
+    panel(r,x,y+image_h,w,h-image_h,0,11,20,31);
     color(r,240,247,249);
-    text_limited(r,item->name,x+12,y+image_h+10,2,17);
+    text_limited(r,item->name,x+12,y+image_h+10,selected ? 2 : 2,selected ? 19 : 17);
     color(r,155,184,193);
     text_limited(r,item->release_info,x+12,y+image_h+34,1,22);
 
-    if (index==selected_item) {
-        color(r,51,229,195);
-        SDL_Rect border={x-3,y-3,POSTER_W+6,POSTER_H+6};
+    if (selected) {
+        color(r,255,255,255);
+        SDL_Rect border={x-4,y-4,w+8,h+8};
         SDL_RenderDrawRect(r,&border);
-        SDL_Rect border2={x-2,y-2,POSTER_W+4,POSTER_H+4};
+        SDL_Rect border2={x-3,y-3,w+6,h+6};
         SDL_RenderDrawRect(r,&border2);
     }
 }
@@ -538,6 +541,24 @@ static void activate_selected(void) {
     if (catalogs[active_category].count>0) app_page=PAGE_DETAILS;
 }
 
+static int analog_x_direction=0;
+static int analog_y_direction=0;
+
+static void joystick_axis_event(const SDL_JoyAxisEvent *axis) {
+    int direction=0;
+    if (axis->value > 16000) direction=1;
+    else if (axis->value < -16000) direction=-1;
+    if (axis->axis==0) {
+        if (direction!=analog_x_direction && direction!=0)
+            move_item(direction);
+        analog_x_direction=direction;
+    } else if (axis->axis==1) {
+        if (direction!=analog_y_direction && direction!=0)
+            move_category(direction);
+        analog_y_direction=direction;
+    }
+}
+
 static void key_event(SDL_Keycode key) {
     if (app_page==PAGE_LOGIN || app_page==PAGE_ERROR) {
         if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) app_page=PAGE_HOME;
@@ -641,6 +662,7 @@ int main(void) {
         while (SDL_PollEvent(&event)) {
             if (event.type==SDL_KEYDOWN) key_event(event.key.keysym.sym);
             else if (event.type==SDL_JOYBUTTONDOWN) pad_event(event.jbutton.button);
+            else if (event.type==SDL_JOYAXISMOTION) joystick_axis_event(&event.jaxis);
         }
         draw_screen(renderer);
         SDL_RenderPresent(renderer);
