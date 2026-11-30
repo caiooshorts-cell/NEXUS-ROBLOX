@@ -147,7 +147,7 @@ static void text_limited(SDL_Renderer *r, const char *s, int x, int y,
     n=strlen(s);
     if (n>(size_t)max_chars) {
         size_t keep=(size_t)(max_chars > 3 ? max_chars-3 : max_chars);
-        if (keep>=sizeof(temp)) keep=sizeof(temp)-1;
+        if (keep>=sizeof(temp)-3) keep=sizeof(temp)-4;
         memcpy(temp,s,keep);
         if (max_chars>3) memcpy(temp+keep,"...",4);
         else temp[keep]='\0';
