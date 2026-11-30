@@ -84,6 +84,7 @@ static char io_error[STREMIO_ERROR_MAX];
 static int io_stream_ok=0;
 static char io_stream_url[1536];
 static int io_sync_ok=0;
+static int play_pending=0;
 static int app_page = PAGE_HOME;
 static int network_started = 0;
 static int addon_count = 0;
@@ -260,6 +261,8 @@ static int start_io_task(int task,int category,int item,const char *url) {
     return 1;
 }
 
+static void start_selected_play(void);
+
 static void service_io(void) {
     if (!io_thread || !SDL_AtomicGet(&io_done)) return;
     SDL_WaitThread(io_thread,NULL);
@@ -308,6 +311,10 @@ static void service_io(void) {
             snprintf(status_text,sizeof(status_text),"PRONTO - BUSCANDO CATALOGOS");
     }
     io_task=IO_NONE; io_category=-1; io_item=-1;
+    if (play_pending) {
+        play_pending=0;
+        start_selected_play();
+    }
 }
 
 static void schedule_visible_io(void) {
@@ -651,7 +658,13 @@ static void start_selected_play(void) {
         return;
     }
     if (io_thread) {
-        snprintf(status_text,sizeof(status_text),"AGUARDE O CARREGAMENTO ATUAL E PRESSIONE X");
+        if (io_task==IO_STREAM) {
+            snprintf(status_text,sizeof(status_text),"BUSCANDO UMA FONTE PARA ESTE TITULO...");
+            return;
+        }
+        play_pending=1;
+        app_page=PAGE_DETAILS;
+        snprintf(status_text,sizeof(status_text),"PLAY NA FILA - AGUARDANDO O CARREGAMENTO ATUAL...");
         return;
     }
     job=(NexusIoJob *)calloc(1,sizeof(NexusIoJob));
@@ -719,7 +732,7 @@ static void key_event(SDL_Keycode key) {
         return;
     }
     if (app_page==PAGE_DETAILS) {
-        if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) app_page=PAGE_HOME;
+        if (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) { play_pending=0; app_page=PAGE_HOME; }
         else if (key==SDLK_RETURN || key==SDLK_SPACE) start_selected_play();
         return;
     }
@@ -753,7 +766,7 @@ static void pad_event(uint8_t button) {
         return;
     }
     if (app_page==PAGE_DETAILS) {
-        if (button==PAD_CIRCLE) app_page=PAGE_HOME;
+        if (button==PAD_CIRCLE) { play_pending=0; app_page=PAGE_HOME; }
         else if (button==PAD_CROSS) start_selected_play();
         return;
     }
