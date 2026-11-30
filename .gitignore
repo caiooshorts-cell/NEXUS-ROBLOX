@@ -1,0 +1,7 @@
+*.pkg
+*.elf
+*.oelf
+eboot.bin
+pkg.gp4
+sce_sys/param.sfo
+x64/
