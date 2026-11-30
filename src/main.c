@@ -201,7 +201,7 @@ static int io_worker(void *opaque) {
         NexusCatalog *temporary=(NexusCatalog *)calloc(NEXUS_CATALOG_COUNT,sizeof(NexusCatalog));
         memset(&io_catalog_result,0,sizeof(io_catalog_result));
         io_count=0;
-        io_error[0]='\\0';
+        io_error[0]='\0';
         if (temporary) {
             io_count=stremio_catalog_load_category(temporary,job.category,
                                                     io_error,sizeof(io_error));
