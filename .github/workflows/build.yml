@@ -46,6 +46,17 @@ jobs:
       - name: Build OpenOrbis SDK container
         run: docker build --build-arg OO_TOOLCHAIN_VERSION=v0.5.4 -t nexus-openorbis-sdk toolchain-source
 
+      - name: Add official OpenOrbis runtime package files
+        run: |
+          set -e
+          mkdir -p sce_sys/about sce_module
+          cp toolchain-source/samples/piglet/sce_sys/about/right.sprx sce_sys/about/right.sprx
+          cp toolchain-source/samples/piglet/sce_module/libc.prx sce_module/libc.prx
+          cp toolchain-source/samples/piglet/sce_module/libSceFios2.prx sce_module/libSceFios2.prx
+          test -s sce_sys/about/right.sprx
+          test -s sce_module/libc.prx
+          test -s sce_module/libSceFios2.prx
+
       - name: Build PS4 PKG inside SDK container
         run: |
           chmod -R a+rwX "$GITHUB_WORKSPACE"
