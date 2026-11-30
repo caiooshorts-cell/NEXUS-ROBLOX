@@ -21,8 +21,7 @@ jobs:
       - name: Generate antialiased font atlas
         run: |
           sudo apt-get update
-          sudo apt-get install -y fonts-dejavu-core
-          python3 -m pip install --user pillow
+          sudo apt-get install -y fonts-dejavu-core python3-pil
           python3 tools/make_font_atlas.py
 
       - name: Checkout OpenOrbis toolchain source
