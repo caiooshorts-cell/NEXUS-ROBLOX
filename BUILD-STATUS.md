@@ -5,26 +5,38 @@
 - [x] Interface nativa SDL2 com navegação pelo DualShock 4
 - [x] Login de conta por código/QR Stremio
 - [x] Sincronização da coleção de add-ons
-- [x] Catálogos Cinemeta reais: Ação, Lançamentos 2026, Comédia, Melhores Séries e Melhores Filmes
+- [x] 29 abas de catálogo com carregamento sob demanda
+- [x] 19 gêneros compatíveis com filmes e séries do Cinemeta
+- [x] Reality-TV, Talk-Show e Game-Show em séries
+- [x] Lançamentos calculados pelo ano do relógio do console
+- [x] Em Alta para filmes e séries
+- [x] Melhores Séries e Melhores Filmes por ranking IMDb
 - [x] Catálogos de TV/Channel dos add-ons instalados
 - [x] Aba Futebol com filtro de itens esportivos oriundos dos add-ons
 - [x] Capas JPEG/PNG carregadas por HTTPS e decodificadas no PS4
 - [x] Painel de detalhes dos títulos
-- [x] GitHub Actions #33 compilou o PKG e publicou o artefato
+- [ ] Novo build PKG após ampliação dos catálogos
 - [ ] Teste de login, rede e capas em hardware PS4 Fat / firmware 13.52
 - [ ] Streams, seleção de fonte, player de vídeo e legendas
 
 ## Categorias
 
-- **Ação:** Cinemeta movie/top e series/top, extra genre=Action.
-- **Lançamentos:** Cinemeta movie/year e series/year, extra genre=2026 nesta versão.
-- **Comédia:** Cinemeta movie/top e series/top, extra genre=Comedy.
-- **TV:** catálogos tv e channel fornecidos pelos add-ons da conta.
-- **Futebol:** catálogos TV/Channel com metadados esportivos ou identificados pelo nome do catálogo.
-- **Melhores séries:** Cinemeta series/imdbRating.
-- **Melhores filmes:** Cinemeta movie/imdbRating.
+### Gêneros (filmes e séries)
 
-Quando não há add-on correspondente para TV/Futebol, a tela mostra um estado vazio e orienta instalar uma fonte compatível. Não há canais ou partidas de demonstração inventados.
+Ação, Aventura, Animação, Biografia, Comédia, Crime, Documentários, Drama, Família, Fantasia, História, Terror, Mistério, Romance, Ficção Científica, Esportes, Suspense, Guerra e Faroeste.
+
+### Gêneros de séries
+
+Reality-TV, Talk-Show e Game-Show.
+
+### Destaques
+
+- **Lançamentos:** busca o ano atual do console, sem deixar 2026 fixo no código.
+- **Em Alta Filmes / Em Alta Séries:** catálogos top do Cinemeta.
+- **Melhores Séries / Melhores Filmes:** catálogos imdbRating do Cinemeta.
+- **TV / Futebol:** itens dos catálogos dos add-ons da conta Stremio; não são canais ou partidas embutidos no PKG.
+
+As abas são carregadas sob demanda ao serem abertas, para não atrasar toda a inicialização com dezenas de chamadas HTTPS. Cada catálogo armazena até 48 itens por carregamento.
 
 ## Segurança e limitações
 
@@ -34,13 +46,16 @@ A chave de sessão e a coleção de add-ons são salvas em /data com permissões
 
 O player de vídeo ainda não foi implementado. O build bem-sucedido não substitui o teste no console real.
 
-## Build confirmado
+## Base técnica dos catálogos
+
+Os gêneros são lidos a partir dos valores publicados no manifesto oficial do Cinemeta. Os catálogos são obtidos por rotas movie/top, series/top, movie/year, series/year e imdbRating, de acordo com a categoria solicitada.
+
+## Build anterior confirmado
 
 - Workflow: https://github.com/caiooshorts-cell/NEXUS-ROBLOX/actions/runs/46352672676
 - Run: #33
 - Commit: 4d19a3a1b02a571c291d468fa33303ddec87748a
 - Artifact: NEXUS-STREMIO-PKG
 - Artifact ID: 15346728156
-- Tamanho: 5.975.509 bytes
 - Expiração do artefato: 14/12/2026
-- SHA-256 do ZIP do artefato: 37f087ee99b9c92e704c65dfbe101fcade8a856da21679a518622183a5a6321d
+

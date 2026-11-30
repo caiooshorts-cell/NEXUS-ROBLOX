@@ -1,6 +1,6 @@
 # NEXUS STREMIO - native PS4 application, packaged with OpenOrbis.
 TITLE       := NEXUS STREMIO
-VERSION     := 0.30
+VERSION     := 0.31
 TITLE_ID    := NXSTM0001
 CONTENT_ID  := IV0000-NXSTM0001_00-NEXUSSTREMIO0001
 

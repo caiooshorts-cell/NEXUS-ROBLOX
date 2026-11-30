@@ -6,15 +6,14 @@ O projeto não é um aplicativo oficial da Stremio/Smart Code, não hospeda míd
 
 ## Interface estilo streaming para TV
 
-O aplicativo tem sete abas:
+O aplicativo oferece 29 abas de catálogo, carregadas sob demanda quando você muda para cada uma:
 
-1. **Ação** — filmes e séries filtrados pelo gênero Action.
-2. **Lançamentos** — catálogo do ano atual (2026 nesta versão).
-3. **Comédia** — filmes e séries filtrados pelo gênero Comedy.
-4. **TV** — canais e itens TV dos catálogos fornecidos pelos add-ons da conta.
-5. **Futebol** — itens esportivos/futebol reconhecidos nos catálogos TV/Channel dos add-ons instalados.
-6. **Melhores séries** — catálogo de séries ordenado pelo ranking IMDb do Cinemeta.
-7. **Melhores filmes** — catálogo de filmes ordenado pelo ranking IMDb do Cinemeta.
+- **Gêneros de filmes e séries:** Ação, Aventura, Animação, Biografia, Comédia, Crime, Documentários, Drama, Família, Fantasia, História, Terror, Mistério, Romance, Ficção Científica, Esportes, Suspense, Guerra e Faroeste.
+- **Categorias de séries:** Reality Shows, Talk Shows e Game Shows.
+- **Destaques:** Lançamentos do ano atual, Em Alta Filmes, Em Alta Séries, Melhores Séries e Melhores Filmes.
+- **Catálogos da conta:** TV e Futebol, alimentados pelos add-ons instalados na conta Stremio.
+
+Os gêneros são os valores declarados atualmente pelo manifesto oficial do Cinemeta; categorias específicas de séries são consultadas somente no catálogo de séries.
 
 A tela usa abas superiores, cartões verticais com capas, seleção por controle e painel de detalhes. O aplicativo baixa capas JPEG/PNG a partir das URLs HTTPS retornadas pelo catálogo e decodifica localmente.
 
@@ -29,10 +28,7 @@ A tela usa abas superiores, cartões verticais com capas, seleção por controle
 
 ### De onde vêm os catálogos
 
-As abas de filmes e séries usam o add-on Cinemeta:
-- movie/top com genre=Action ou genre=Comedy
-- movie/year e series/year com o ano atual
-- movie/imdbRating e series/imdbRating para os destaques/rankings
+As categorias de gênero usam os valores publicados no manifesto oficial do Cinemeta. Os catálogos de gênero consultam filmes e séries quando o gênero existe nos dois tipos; Reality-TV, Talk-Show e Game-Show são exclusivos da lista de séries. Lançamentos usa o ano local do console. "Em Alta" usa os catálogos top, e os destaques usam imdbRating.
 
 As abas TV e Futebol não possuem canais embutidos no PKG. O app lê os descritores de add-ons da coleção da conta e consulta catálogos declarados como tv ou channel. A aba Futebol aplica uma filtragem por nomes, gêneros e descrições esportivas. Caso a conta não tenha um add-on compatível, a tela informa que não há catálogo disponível; ela não inventa canais ou partidas.
 
@@ -57,7 +53,7 @@ A pilha HTTPS do OpenOrbis é usada sem callback permissivo para certificados in
 
 ## Limitações atuais
 
-- Os catálogos, títulos, capas e detalhes básicos estão implementados.
+- Os 29 catálogos, títulos, capas e detalhes básicos estão implementados.
 - TV/Futebol dependem de add-ons compatíveis instalados na conta Stremio.
 - A tela de detalhes ainda não solicita streams nem reproduz vídeo. Player, legendas, seleção de fontes e controle de reprodução são etapas futuras.
 - A compilação do PKG foi confirmada no GitHub Actions. O funcionamento da rede, login e decodificação de capas ainda precisa ser validado no PS4 Fat informado, firmware 13.52.

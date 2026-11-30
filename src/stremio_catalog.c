@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define JSMN_STATIC
 #include "jsmn.h"
@@ -339,60 +340,141 @@ static int fetch_account_catalogs(NexusCatalog *catalog, int sports_only) {
     return added;
 }
 
-int stremio_catalog_load_all(NexusCatalog catalogs[NEXUS_CATALOG_COUNT],
-                             char *error, size_t error_cap) {
-    int ok = 0;
-    if (!catalogs) {
+void stremio_catalog_init(NexusCatalog catalogs[NEXUS_CATALOG_COUNT]) {
+    static const char *names[NEXUS_CATALOG_COUNT] = {
+        "ACAO", "AVENTURA", "ANIMACAO", "BIOGRAFIA", "COMEDIA",
+        "CRIME", "DOCUMENTARIOS", "DRAMA", "FAMILIA", "FANTASIA",
+        "HISTORIA", "TERROR", "MISTERIO", "ROMANCE", "FICCAO CIENTIFICA",
+        "ESPORTES", "SUSPENSE", "GUERRA", "FAROESTE", "REALITY SHOWS",
+        "TALK SHOWS", "GAME SHOWS", "LANCAMENTOS", "EM ALTA FILMES",
+        "EM ALTA SERIES", "MELHORES SERIES", "MELHORES FILMES", "TV", "FUTEBOL"
+    };
+    int i;
+    if (!catalogs) return;
+    memset(catalogs, 0, sizeof(NexusCatalog) * NEXUS_CATALOG_COUNT);
+    for (i = 0; i < NEXUS_CATALOG_COUNT; ++i)
+        snprintf(catalogs[i].title, sizeof(catalogs[i].title), "%s", names[i]);
+}
+
+static int fetch_genre_catalog(NexusCatalog *catalog, const char *genre,
+                               int movies, int series) {
+    char extra[96];
+    if (!catalog || !genre) return 0;
+    snprintf(extra, sizeof(extra), "genre=%s", genre);
+    if (movies) fetch_cinemeta(catalog, "movie", "top", extra);
+    if (series) fetch_cinemeta(catalog, "series", "top", extra);
+    return catalog->count;
+}
+
+int stremio_catalog_load_category(NexusCatalog catalogs[NEXUS_CATALOG_COUNT],
+                                  int category, char *error, size_t error_cap) {
+    NexusCatalog *catalog;
+    int total = 0;
+    if (!catalogs || category < 0 || category >= NEXUS_CATALOG_COUNT) {
         set_error(error, error_cap, "Catalogo invalido");
         return 0;
     }
-    memset(catalogs, 0, sizeof(NexusCatalog) * NEXUS_CATALOG_COUNT);
-    snprintf(catalogs[NEXUS_CAT_ACTION].title,
-             sizeof(catalogs[NEXUS_CAT_ACTION].title), "ACAO");
-    snprintf(catalogs[NEXUS_CAT_RELEASES].title,
-             sizeof(catalogs[NEXUS_CAT_RELEASES].title), "LANCAMENTOS");
-    snprintf(catalogs[NEXUS_CAT_COMEDY].title,
-             sizeof(catalogs[NEXUS_CAT_COMEDY].title), "COMEDIA");
-    snprintf(catalogs[NEXUS_CAT_TV].title,
-             sizeof(catalogs[NEXUS_CAT_TV].title), "TV");
-    snprintf(catalogs[NEXUS_CAT_FOOTBALL].title,
-             sizeof(catalogs[NEXUS_CAT_FOOTBALL].title), "FUTEBOL");
-    snprintf(catalogs[NEXUS_CAT_TOP_SERIES].title,
-             sizeof(catalogs[NEXUS_CAT_TOP_SERIES].title), "MELHORES SERIES");
-    snprintf(catalogs[NEXUS_CAT_TOP_MOVIES].title,
-             sizeof(catalogs[NEXUS_CAT_TOP_MOVIES].title), "MELHORES FILMES");
+    catalog = &catalogs[category];
 
     if (!stremio_network_init()) {
         set_error(error, error_cap, "Sem conexao com os servicos do Stremio");
         return 0;
     }
 
-    /* Cinemeta exposes real movie/series catalogs with genre and year filters. */
-    ok += fetch_cinemeta(&catalogs[NEXUS_CAT_ACTION], "movie", "top", "genre=Action");
-    fetch_cinemeta(&catalogs[NEXUS_CAT_ACTION], "series", "top", "genre=Action");
-
-    fetch_cinemeta(&catalogs[NEXUS_CAT_RELEASES], "movie", "year", "genre=2026");
-    fetch_cinemeta(&catalogs[NEXUS_CAT_RELEASES], "series", "year", "genre=2026");
-
-    fetch_cinemeta(&catalogs[NEXUS_CAT_COMEDY], "movie", "top", "genre=Comedy");
-    fetch_cinemeta(&catalogs[NEXUS_CAT_COMEDY], "series", "top", "genre=Comedy");
-
-    /* TV and football are sourced only from catalogues in the user's own add-on collection. */
-    fetch_account_catalogs(&catalogs[NEXUS_CAT_TV], 0);
-    fetch_account_catalogs(&catalogs[NEXUS_CAT_FOOTBALL], 1);
-
-    fetch_cinemeta(&catalogs[NEXUS_CAT_TOP_SERIES], "series", "imdbRating", NULL);
-    fetch_cinemeta(&catalogs[NEXUS_CAT_TOP_MOVIES], "movie", "imdbRating", NULL);
-
-    {
-        int total = 0, i;
-        for (i = 0; i < NEXUS_CATALOG_COUNT; ++i) total += catalogs[i].count;
-        if (total == 0) {
-            set_error(error, error_cap, "Nenhum titulo recebido. Verifique a internet e seus add-ons.");
-            return 0;
+    switch (category) {
+        case NEXUS_CAT_ACTION:
+            total = fetch_genre_catalog(catalog, "Action", 1, 1); break;
+        case NEXUS_CAT_ADVENTURE:
+            total = fetch_genre_catalog(catalog, "Adventure", 1, 1); break;
+        case NEXUS_CAT_ANIMATION:
+            total = fetch_genre_catalog(catalog, "Animation", 1, 1); break;
+        case NEXUS_CAT_BIOGRAPHY:
+            total = fetch_genre_catalog(catalog, "Biography", 1, 1); break;
+        case NEXUS_CAT_COMEDY:
+            total = fetch_genre_catalog(catalog, "Comedy", 1, 1); break;
+        case NEXUS_CAT_CRIME:
+            total = fetch_genre_catalog(catalog, "Crime", 1, 1); break;
+        case NEXUS_CAT_DOCUMENTARY:
+            total = fetch_genre_catalog(catalog, "Documentary", 1, 1); break;
+        case NEXUS_CAT_DRAMA:
+            total = fetch_genre_catalog(catalog, "Drama", 1, 1); break;
+        case NEXUS_CAT_FAMILY:
+            total = fetch_genre_catalog(catalog, "Family", 1, 1); break;
+        case NEXUS_CAT_FANTASY:
+            total = fetch_genre_catalog(catalog, "Fantasy", 1, 1); break;
+        case NEXUS_CAT_HISTORY:
+            total = fetch_genre_catalog(catalog, "History", 1, 1); break;
+        case NEXUS_CAT_HORROR:
+            total = fetch_genre_catalog(catalog, "Horror", 1, 1); break;
+        case NEXUS_CAT_MYSTERY:
+            total = fetch_genre_catalog(catalog, "Mystery", 1, 1); break;
+        case NEXUS_CAT_ROMANCE:
+            total = fetch_genre_catalog(catalog, "Romance", 1, 1); break;
+        case NEXUS_CAT_SCI_FI:
+            total = fetch_genre_catalog(catalog, "Sci-Fi", 1, 1); break;
+        case NEXUS_CAT_SPORT:
+            total = fetch_genre_catalog(catalog, "Sport", 1, 1); break;
+        case NEXUS_CAT_THRILLER:
+            total = fetch_genre_catalog(catalog, "Thriller", 1, 1); break;
+        case NEXUS_CAT_WAR:
+            total = fetch_genre_catalog(catalog, "War", 1, 1); break;
+        case NEXUS_CAT_WESTERN:
+            total = fetch_genre_catalog(catalog, "Western", 1, 1); break;
+        case NEXUS_CAT_REALITY_TV:
+            total = fetch_genre_catalog(catalog, "Reality-TV", 0, 1); break;
+        case NEXUS_CAT_TALK_SHOW:
+            total = fetch_genre_catalog(catalog, "Talk-Show", 0, 1); break;
+        case NEXUS_CAT_GAME_SHOW:
+            total = fetch_genre_catalog(catalog, "Game-Show", 0, 1); break;
+        case NEXUS_CAT_RELEASES: {
+            time_t now = time(NULL);
+            struct tm *local = localtime(&now);
+            char extra[32];
+            int year = local ? local->tm_year + 1900 : 2026;
+            snprintf(extra, sizeof(extra), "genre=%d", year);
+            fetch_cinemeta(catalog, "movie", "year", extra);
+            fetch_cinemeta(catalog, "series", "year", extra);
+            total = catalog->count;
+            break;
         }
-        set_error(error, error_cap, "Catalogos atualizados com dados reais do Stremio");
-        ok = total;
+        case NEXUS_CAT_POPULAR_MOVIES:
+            fetch_cinemeta(catalog, "movie", "top", NULL);
+            total = catalog->count;
+            break;
+        case NEXUS_CAT_POPULAR_SERIES:
+            fetch_cinemeta(catalog, "series", "top", NULL);
+            total = catalog->count;
+            break;
+        case NEXUS_CAT_TOP_SERIES:
+            fetch_cinemeta(catalog, "series", "imdbRating", NULL);
+            total = catalog->count;
+            break;
+        case NEXUS_CAT_TOP_MOVIES:
+            fetch_cinemeta(catalog, "movie", "imdbRating", NULL);
+            total = catalog->count;
+            break;
+        case NEXUS_CAT_TV:
+            fetch_account_catalogs(catalog, 0);
+            total = catalog->count;
+            break;
+        case NEXUS_CAT_FOOTBALL:
+            fetch_account_catalogs(catalog, 1);
+            total = catalog->count;
+            break;
+        default:
+            set_error(error, error_cap, "Categoria nao reconhecida");
+            return 0;
     }
-    return ok;
+
+    if (total == 0) {
+        if (category == NEXUS_CAT_TV)
+            set_error(error, error_cap, "Nenhum canal encontrado nos seus add-ons");
+        else if (category == NEXUS_CAT_FOOTBALL)
+            set_error(error, error_cap, "Nenhum catalogo de futebol encontrado nos seus add-ons");
+        else
+            set_error(error, error_cap, "Nenhum titulo recebido. Verifique a conexao e tente novamente.");
+        return 0;
+    }
+    set_error(error, error_cap, "Catalogo atualizado com dados reais do Stremio");
+    return total;
 }
