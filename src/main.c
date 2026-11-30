@@ -94,7 +94,6 @@ static void draw_qr(SDL_Renderer *r,int x,int y,int box_size) {
  if(qr_size<=0)return;
  int quiet=4, modules=qr_size+quiet*2, scale=box_size/modules;
  int actual=modules*scale, ox=x+(box_size-actual)/2, oy=y+(box_size-actual)/2;
- setenv("unused","",0);
  color(r,250,252,253);
  SDL_Rect bg={ox,oy,actual,actual}; SDL_RenderFillRect(r,&bg);
  color(r,8,16,28);

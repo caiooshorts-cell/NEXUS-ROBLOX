@@ -4,30 +4,49 @@ Projeto independente de homebrew para PS4, compilado com OpenOrbis. O repositór
 
 O NEXUS STREMIO não é um aplicativo oficial da Stremio/Smart Code e não inclui conteúdo audiovisual. A proposta é criar um cliente nativo de sala de estar que aproveite o protocolo público de add-ons do Stremio e permita ao usuário configurar suas próprias fontes legítimas.
 
-## Arquitetura definida
+## Arquitetura
 
 - Interface: aplicação nativa em C + SDL2, renderizada na saída de vídeo do PS4.
 - Controle: DualShock 4 via eventos de joystick do SDL2.
-- Catálogos e add-ons: integração futura com os endpoints HTTP/JSON do protocolo Stremio (manifest, catalog, meta, stream e subtitles).
+- Login: vinculação oficial da conta Stremio por código/QR, usando link.stremio.com.
+- Conta e add-ons: troca do token temporário de vinculação por uma chave de sessão via loginWithToken, seguida de addonCollectionGet.
+- Segurança local: o QR contém somente a URL de vinculação; a senha não é solicitada nem exibida. A chave de sessão é gravada em /data/nexus_stremio_auth.key com permissões restritas. A coleção recebida é gravada em /data/nexus_stremio_addons.json.
 - Reprodução: módulo nativo separado, a ser implementado e validado com os formatos e APIs de mídia disponíveis no PS4.
 - Pacote: OpenOrbis Toolchain + GitHub Actions. O pipeline existente é mantido como ferramenta de compilação do PKG.
 
-## Estado da primeira etapa
+## Login por QR e add-ons
 
-A primeira tela nativa está no código: menu lateral, cards de categorias, painel principal e navegação por setas, X, O e OPTIONS. Ela é a base visual/interativa; ainda não significa que catálogos, login, sincronização, add-ons ou reprodução estejam prontos.
+1. No NEXUS STREMIO, selecione ADDONS e pressione X.
+2. O app pede um código temporário ao serviço oficial de vinculação do Stremio e gera o QR localmente a partir da URL retornada.
+3. Escaneie o QR com o celular e autorize a vinculação da conta.
+4. O PS4 consulta a confirmação; após a autorização, troca o token temporário por uma chave de sessão.
+5. O app solicita a coleção de add-ons da conta e salva uma cópia local em /data/nexus_stremio_addons.json.
 
-## Etapas de desenvolvimento
+O app consulta a autorização a cada três segundos e encerra a tentativa depois de cinco minutos. OPTIONS gera um novo código; O / CÍRCULO volta ao início.
 
-1. Base nativa: inicialização SDL2, interface 1080p e navegação pelo DualShock 4.
-2. Rede: inicialização de rede e HTTPS no PS4.
-3. Protocolo Stremio: cadastrar URLs de add-ons, ler manifests e buscar catálogos/metadados.
-4. Biblioteca: favoritos, histórico e continuar assistindo, com armazenamento local.
-5. Player: testar reprodução de URLs HTTP/HLS suportadas pelo PS4, seleção de áudio e legendas.
-6. Validação: instalar e testar cada etapa em hardware real; firmware, GoldHEN e bibliotecas disponíveis podem afetar a compatibilidade.
+Endpoints implementados com base no protocolo oficial:
+- GET https://link.stremio.com/api/v2/create?type=Create
+- GET https://link.stremio.com/api/v2/read?type=Read&code=...
+- POST https://api.strem.io/api/loginWithToken
+- POST https://api.strem.io/api/addonCollectionGet
 
-A documentação do protocolo de add-ons: https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md
+O serviço de rede usa as bibliotecas de rede/HTTPS do SDK OpenOrbis e não instala um callback que aceite certificados TLS inválidos.
 
-O Stremio Web atual usa React, stremio-core compilado para WebAssembly e uma abstração própria de vídeo. Por isso, este projeto está sendo desenvolvido como cliente nativo, em vez de simplesmente empacotar um endereço de navegador: https://github.com/Stremio/stremio-web
+## Estado da implementação
+
+- [x] Interface nativa inicial em 1080p
+- [x] Navegação inicial com DualShock 4
+- [x] Solicitação de código oficial de vinculação
+- [x] Geração e exibição do QR
+- [x] Consulta periódica da autorização
+- [x] Troca do token de vínculo por chave de sessão
+- [x] Download e armazenamento local da coleção de add-ons
+- [x] Persistência local da chave de sessão
+- [ ] Teste de autenticação real no PS4 Fat / firmware 13.52
+- [ ] Renderização dos catálogos e metadados de cada add-on na interface
+- [ ] Player de vídeo, faixas de áudio e legendas
+
+A implementação está no código, mas a autenticação real depende de teste em hardware com conexão de rede e de confirmação do serviço Stremio. Uma compilação bem-sucedida não prova que a autorização ou a sincronização funcionam no console.
 
 ## Compilação automática
 
@@ -39,8 +58,6 @@ O Stremio Web atual usa React, stremio-core compilado para WebAssembly e uma abs
 
 - Console de teste informado: PS4 Fat.
 - Firmware informado: 13.52.
-
-A geração de um PKG não comprova, por si só, que o pacote inicia no console ou que o player reproduz streams. Essas etapas exigem teste real no PS4.
 
 ## Compilação local
 
@@ -54,4 +71,4 @@ Para compilação local sem Docker, instale o OpenOrbis Toolchain e configure OO
 
 ## Licenças e marcas
 
-NEXUS STREMIO é um projeto independente e não afiliado à Smart Code OOD. Stremio é uma marca de seus respectivos titulares. O código do projeto não distribui filmes, séries, canais, add-ons de terceiros nem DRM.
+NEXUS STREMIO é um projeto independente e não afiliado à Smart Code OOD. Stremio é uma marca de seus respectivos titulares. O código do projeto não distribui filmes, séries, canais, add-ons de terceiros nem DRM. Os avisos das bibliotecas de terceiros estão em THIRD_PARTY_NOTICES.md.
